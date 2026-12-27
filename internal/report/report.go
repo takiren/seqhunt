@@ -1,0 +1,85 @@
+// Package report holds the result of a run and renders it.
+package report
+
+import "github.com/takiren/seqhunt/internal/plan"
+
+// Status is the verdict on a query: its worst scan.
+type Status string
+
+const (
+	StatusSeqScan       = Status(plan.SeqScan)
+	StatusFullIndexScan = Status(plan.FullIndexScan)
+	StatusIndexScan     = Status(plan.IndexScan)
+	// StatusNoScan means that the query reads no table, like a plain INSERT.
+	StatusNoScan Status = "no_scan"
+	// StatusError means that PostgreSQL could not plan the query.
+	StatusError Status = "error"
+)
+
+// Report is the result of a run.
+type Report struct {
+	Image    string            `json:"image" yaml:"image"`
+	Settings map[string]string `json:"settings" yaml:"settings"`
+	Summary  Summary           `json:"summary" yaml:"summary"`
+	Queries  []Query           `json:"queries" yaml:"queries"`
+}
+
+// Summary counts queries by status.
+type Summary struct {
+	Total         int `json:"total" yaml:"total"`
+	SeqScan       int `json:"seq_scan" yaml:"seq_scan"`
+	FullIndexScan int `json:"full_index_scan" yaml:"full_index_scan"`
+	IndexScan     int `json:"index_scan" yaml:"index_scan"`
+	NoScan        int `json:"no_scan" yaml:"no_scan"`
+	Error         int `json:"error" yaml:"error"`
+}
+
+// Query is the result for one query.
+type Query struct {
+	Name    string      `json:"name" yaml:"name"`
+	File    string      `json:"file" yaml:"file"`
+	Command string      `json:"command" yaml:"command"`
+	Status  Status      `json:"status" yaml:"status"`
+	SQL     string      `json:"sql" yaml:"sql"`
+	Scans   []plan.Scan `json:"scans" yaml:"scans"`
+	Error   string      `json:"error,omitempty" yaml:"error,omitempty"`
+}
+
+// Add judges q from its scans and error, and appends it.
+func (r *Report) Add(q Query) {
+	q.Status = judge(q)
+	if q.Scans == nil {
+		q.Scans = []plan.Scan{} // an empty list, not null
+	}
+	r.Queries = append(r.Queries, q)
+
+	r.Summary.Total++
+	switch q.Status {
+	case StatusSeqScan:
+		r.Summary.SeqScan++
+	case StatusFullIndexScan:
+		r.Summary.FullIndexScan++
+	case StatusIndexScan:
+		r.Summary.IndexScan++
+	case StatusNoScan:
+		r.Summary.NoScan++
+	case StatusError:
+		r.Summary.Error++
+	}
+}
+
+func judge(q Query) Status {
+	if q.Error != "" {
+		return StatusError
+	}
+	found := map[plan.ScanType]bool{}
+	for _, s := range q.Scans {
+		found[s.Type] = true
+	}
+	for _, t := range []plan.ScanType{plan.SeqScan, plan.FullIndexScan, plan.IndexScan} {
+		if found[t] {
+			return Status(t)
+		}
+	}
+	return StatusNoScan
+}
