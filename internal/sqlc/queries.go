@@ -26,7 +26,7 @@ func (c *Config) Queries(ctx context.Context, sqlcPath string, p Package) ([]Que
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 
 	// sqlc resolves paths against the config file, even absolute ones.
 	rel := func(paths Paths) ([]string, error) {

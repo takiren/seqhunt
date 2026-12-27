@@ -55,7 +55,7 @@ func Run(ctx context.Context, opts Options) (*report.Report, error) {
 	defer func() {
 		// The report is still good, and Testcontainers' reaper cleans up later.
 		if err := server.Close(); err != nil {
-			fmt.Fprintf(opts.Warnings, "warning: could not remove the container: %v\n", err)
+			_, _ = fmt.Fprintf(opts.Warnings, "warning: could not remove the container: %v\n", err)
 		}
 	}()
 
@@ -76,7 +76,7 @@ func load(ctx context.Context, opts Options) ([]target, error) {
 	var targets []target
 	for i, pkg := range config.SQL {
 		if pkg.Engine != "postgresql" {
-			fmt.Fprintf(opts.Warnings, "warning: skipped sql[%d]: engine %q is not supported yet\n", i, pkg.Engine)
+			_, _ = fmt.Fprintf(opts.Warnings, "warning: skipped sql[%d]: engine %q is not supported yet\n", i, pkg.Engine)
 			continue
 		}
 		files, err := config.SchemaFiles(pkg)
