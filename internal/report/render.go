@@ -61,9 +61,14 @@ func renderMarkdown(w io.Writer, r *Report) error {
 	var b strings.Builder
 
 	b.WriteString("# seqhunt report\n\n")
-	fmt.Fprintf(&b, "- Image: `%s`\n", r.Image)
-	for _, name := range slices.Sorted(maps.Keys(r.Settings)) {
-		fmt.Fprintf(&b, "- Setting: `%s=%s`\n", name, r.Settings[name])
+	for _, e := range r.Engines {
+		fmt.Fprintf(&b, "- Engine: %s\n", e.Name)
+		if e.Image != "" {
+			fmt.Fprintf(&b, "  - Image: `%s`\n", e.Image)
+		}
+		for _, name := range slices.Sorted(maps.Keys(e.Settings)) {
+			fmt.Fprintf(&b, "  - Setting: `%s=%s`\n", name, e.Settings[name])
+		}
 	}
 
 	b.WriteString("\n## Summary\n\n| Status | Queries |\n| --- | ---: |\n")
@@ -81,9 +86,9 @@ func renderMarkdown(w io.Writer, r *Report) error {
 	}
 	fmt.Fprintf(&b, "| **total** | %d |\n", r.Summary.Total)
 
-	b.WriteString("\n## Queries\n\n| Query | File | Status |\n| --- | --- | --- |\n")
+	b.WriteString("\n## Queries\n\n| Query | Engine | File | Status |\n| --- | --- | --- | --- |\n")
 	for _, q := range r.Queries {
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(q.Name), cell(q.File), q.Status)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", cell(q.Name), q.Engine, cell(q.File), q.Status)
 	}
 
 	for _, q := range r.Queries {

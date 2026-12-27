@@ -2,70 +2,85 @@
 package hunt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"strings"
 
+	"github.com/takiren/seqhunt/internal/engine"
 	"github.com/takiren/seqhunt/internal/migration"
+	"github.com/takiren/seqhunt/internal/mysql"
 	"github.com/takiren/seqhunt/internal/postgres"
 	"github.com/takiren/seqhunt/internal/report"
 	"github.com/takiren/seqhunt/internal/sqlc"
+	"github.com/takiren/seqhunt/internal/sqlite"
 )
 
-// DefaultImage is the PostgreSQL image used unless the user picks one.
-const DefaultImage = "postgres:18-alpine"
+// To support a new engine, add it here.
+var engines = []engine.Engine{postgres.Engine{}, mysql.Engine{}, sqlite.Engine{}}
 
-// defaultSettings makes the planner avoid sequential scans. The tables are
-// empty, so it would otherwise prefer them even when a good index exists. What
-// is still scanned sequentially has no usable index.
-var defaultSettings = map[string]string{"enable_seqscan": "off"}
+// Engines lists the engines by their names in sqlc configs.
+func Engines() []string {
+	var names []string
+	for _, e := range engines {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func findEngine(name string) engine.Engine {
+	for _, e := range engines {
+		if e.Name() == name {
+			return e
+		}
+	}
+	return nil
+}
 
 // Options configures Run.
 type Options struct {
 	ConfigPath string
 	SQLCPath   string
-	Image      string
-	Settings   map[string]string // overrides defaultSettings
+	Engine     string            // analyze only this engine, or all if empty
+	Image      string            // overrides the default image of the engine
+	Settings   map[string]string // overrides the default settings of the engine
 	Migrations migration.Format
 	Warnings   io.Writer
 }
 
 type target struct {
+	engine  engine.Engine
 	scripts []migration.Script
 	queries []sqlc.Query
 }
 
-// Run analyzes every PostgreSQL package in the sqlc config.
+// Run analyzes every package in the sqlc config.
 func Run(ctx context.Context, opts Options) (*report.Report, error) {
+	if opts.Engine != "" && findEngine(opts.Engine) == nil {
+		return nil, fmt.Errorf("unknown engine %q: want one of %s", opts.Engine, strings.Join(Engines(), ", "))
+	}
 	// Do everything that can fail cheaply before starting a container.
 	targets, err := load(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	rep := &report.Report{Image: opts.Image, Settings: maps.Clone(defaultSettings), Queries: []report.Query{}}
-	maps.Copy(rep.Settings, opts.Settings)
-
-	server, err := postgres.Start(ctx, opts.Image)
-	if err != nil {
-		return nil, err
+	r := &runner{
+		opts:    opts,
+		report:  &report.Report{Engines: []report.Engine{}, Queries: []report.Query{}},
+		servers: map[string]running{},
 	}
-	defer func() {
-		// The report is still good, and Testcontainers' reaper cleans up later.
-		if err := server.Close(); err != nil {
-			_, _ = fmt.Fprintf(opts.Warnings, "warning: could not remove the container: %v\n", err)
-		}
-	}()
-
+	defer r.close()
 	for i, t := range targets {
 		// Packages have separate schemas, so each gets its own database.
-		if err := analyze(ctx, server, fmt.Sprintf("seqhunt_%d", i), t, rep); err != nil {
+		if err := r.analyze(ctx, fmt.Sprintf("seqhunt_%d", i), t); err != nil {
 			return nil, err
 		}
 	}
-	return rep, nil
+	return r.report, nil
 }
 
 func load(ctx context.Context, opts Options) ([]target, error) {
@@ -75,7 +90,11 @@ func load(ctx context.Context, opts Options) ([]target, error) {
 	}
 	var targets []target
 	for i, pkg := range config.SQL {
-		if pkg.Engine != "postgresql" {
+		if opts.Engine != "" && pkg.Engine != opts.Engine {
+			continue
+		}
+		e := findEngine(pkg.Engine)
+		if e == nil {
 			_, _ = fmt.Fprintf(opts.Warnings, "warning: skipped sql[%d]: engine %q is not supported yet\n", i, pkg.Engine)
 			continue
 		}
@@ -83,7 +102,7 @@ func load(ctx context.Context, opts Options) ([]target, error) {
 		if err != nil {
 			return nil, fmt.Errorf("sql[%d]: %w", i, err)
 		}
-		var t target
+		t := target{engine: e}
 		if t.scripts, err = migration.Load(files, opts.Migrations); err != nil {
 			return nil, fmt.Errorf("sql[%d]: %w", i, err)
 		}
@@ -96,12 +115,74 @@ func load(ctx context.Context, opts Options) ([]target, error) {
 		targets = append(targets, t)
 	}
 	if len(targets) == 0 {
-		return nil, errors.New("the sqlc config has no postgresql package")
+		return nil, errors.New("the sqlc config has no package to analyze")
 	}
-	return targets, nil
+	return targets, checkOverrides(targets, opts)
 }
 
-func analyze(ctx context.Context, server *postgres.Server, database string, t target, rep *report.Report) error {
+// checkOverrides rejects flags that do not make sense for the engines in use.
+func checkOverrides(targets []target, opts Options) error {
+	if opts.Image == "" && len(opts.Settings) == 0 {
+		return nil
+	}
+	first := targets[0].engine
+	for _, t := range targets {
+		if t.engine.Name() != first.Name() {
+			return errors.New("--image and --set apply to one engine, but the sqlc config has several: pick one with --engine")
+		}
+	}
+	if opts.Image != "" && first.DefaultImage() == "" {
+		return fmt.Errorf("--image does not apply to %s, which needs no container", first.Name())
+	}
+	return nil
+}
+
+// running is a started server with the settings to plan with.
+type running struct {
+	engine.Server
+	settings map[string]string
+}
+
+type runner struct {
+	opts    Options
+	report  *report.Report
+	servers map[string]running // by engine name
+}
+
+// server starts the server of an engine when a package first needs it.
+func (r *runner) server(ctx context.Context, e engine.Engine) (running, error) {
+	if s, ok := r.servers[e.Name()]; ok {
+		return s, nil
+	}
+	image := cmp.Or(r.opts.Image, e.DefaultImage())
+	settings := map[string]string{}
+	maps.Copy(settings, e.DefaultSettings())
+	maps.Copy(settings, r.opts.Settings)
+
+	started, err := e.Start(ctx, image)
+	if err != nil {
+		return running{}, err
+	}
+	s := running{Server: started, settings: settings}
+	r.servers[e.Name()] = s
+	r.report.Engines = append(r.report.Engines, report.Engine{Name: e.Name(), Image: image, Settings: settings})
+	return s, nil
+}
+
+func (r *runner) close() {
+	for name, s := range r.servers {
+		// The report is still good, and Testcontainers' reaper cleans up later.
+		if err := s.Close(); err != nil {
+			_, _ = fmt.Fprintf(r.opts.Warnings, "warning: could not clean up %s: %v\n", name, err)
+		}
+	}
+}
+
+func (r *runner) analyze(ctx context.Context, database string, t target) error {
+	server, err := r.server(ctx, t.engine)
+	if err != nil {
+		return err
+	}
 	db, err := server.CreateDatabase(ctx, database)
 	if err != nil {
 		return err
@@ -109,14 +190,14 @@ func analyze(ctx context.Context, server *postgres.Server, database string, t ta
 	if err := migration.Run(ctx, db, t.scripts); err != nil {
 		return err
 	}
-	planner, err := db.NewPlanner(ctx, rep.Settings)
+	planner, err := db.NewPlanner(ctx, server.settings)
 	if err != nil {
 		return err
 	}
 	defer planner.Close()
 
 	for _, q := range t.queries {
-		result := report.Query{Name: q.Name, File: q.Filename, Command: q.Command, SQL: q.Text}
+		result := report.Query{Engine: t.engine.Name(), Name: q.Name, File: q.Filename, Command: q.Command, SQL: q.Text}
 		scans, err := planner.Scans(ctx, q.Text)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -126,7 +207,7 @@ func analyze(ctx context.Context, server *postgres.Server, database string, t ta
 			result.Error = err.Error()
 		}
 		result.Scans = scans
-		rep.Add(result)
+		r.report.Add(result)
 	}
 	return nil
 }

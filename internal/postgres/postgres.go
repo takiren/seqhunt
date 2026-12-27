@@ -15,6 +15,7 @@ import (
 	tclog "github.com/testcontainers/testcontainers-go/log"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/takiren/seqhunt/internal/engine"
 	"github.com/takiren/seqhunt/internal/migration"
 	"github.com/takiren/seqhunt/internal/plan"
 )
@@ -29,29 +30,42 @@ const (
 // anyway, so keep the output of the CLI clean.
 func init() { tclog.SetDefault(tclog.NewNoopLogger()) }
 
-// Server is a PostgreSQL container.
-type Server struct {
+// Engine is the PostgreSQL engine.
+type Engine struct{}
+
+var _ engine.Engine = Engine{}
+
+func (Engine) Name() string         { return "postgresql" }
+func (Engine) DefaultImage() string { return "postgres:18-alpine" }
+
+// DefaultSettings makes the planner avoid sequential scans. The tables are
+// empty, so it would otherwise prefer them even when a good index exists. What
+// is still scanned sequentially has no usable index.
+func (Engine) DefaultSettings() map[string]string {
+	return map[string]string{"enable_seqscan": "off"}
+}
+
+type server struct {
 	container *tcpostgres.PostgresContainer
 }
 
-// Start runs image. The caller must Close the server.
-func Start(ctx context.Context, image string) (*Server, error) {
+// Start implements engine.Engine.
+func (Engine) Start(ctx context.Context, image string) (engine.Server, error) {
 	container, err := tcpostgres.Run(ctx, image,
 		tcpostgres.WithUsername(username),
 		tcpostgres.WithDatabase("postgres"),
 		tcpostgres.BasicWaitStrategies(),
 	)
 	// Run can return a container together with an error.
-	s := &Server{container: container}
+	s := &server{container: container}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("start %s: %w", image, err), s.Close())
 	}
 	return s, nil
 }
 
-// Close removes the container. It works even after the caller's context is
-// canceled.
-func (s *Server) Close() error {
+// Close implements engine.Server.
+func (s *server) Close() error {
 	if s.container == nil {
 		return nil
 	}
@@ -60,20 +74,17 @@ func (s *Server) Close() error {
 	return s.container.Terminate(ctx)
 }
 
-// Database is one database on a Server.
-type Database struct {
-	server *Server
+type database struct {
+	server *server
 	name   string
 }
 
-var _ migration.Applier = (*Database)(nil)
-
-// CreateDatabase creates an empty database.
-func (s *Server) CreateDatabase(ctx context.Context, name string) (*Database, error) {
+// CreateDatabase implements engine.Server.
+func (s *server) CreateDatabase(ctx context.Context, name string) (engine.Database, error) {
 	if err := s.exec(ctx, "createdb", "-U", username, name); err != nil {
 		return nil, fmt.Errorf("create database: %w", err)
 	}
-	return &Database{server: s, name: name}, nil
+	return &database{server: s, name: name}, nil
 }
 
 // Apply implements migration.Applier.
@@ -81,7 +92,7 @@ func (s *Server) CreateDatabase(ctx context.Context, name string) (*Database, er
 // It uses the psql in the container, because psql splits statements correctly
 // and runs each on its own. CREATE INDEX CONCURRENTLY, which is common in
 // migrations, fails when a driver sends a whole file at once.
-func (d *Database) Apply(ctx context.Context, script migration.Script) error {
+func (d *database) Apply(ctx context.Context, script migration.Script) error {
 	const path = "/tmp/seqhunt.sql"
 	if err := d.server.container.CopyToContainer(ctx, []byte(script.SQL), path, 0o644); err != nil {
 		return err
@@ -89,7 +100,7 @@ func (d *Database) Apply(ctx context.Context, script migration.Script) error {
 	return d.server.exec(ctx, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", username, "-d", d.name, "-f", path)
 }
 
-func (s *Server) exec(ctx context.Context, cmd ...string) error {
+func (s *server) exec(ctx context.Context, cmd ...string) error {
 	code, reader, err := s.container.Exec(ctx, cmd,
 		tcexec.Multiplexed(), tcexec.WithEnv([]string{"PGCLIENTENCODING=UTF8"}))
 	if err != nil {
@@ -105,14 +116,13 @@ func (s *Server) exec(ctx context.Context, cmd ...string) error {
 	return nil
 }
 
-// Planner plans queries on one database without running them.
-type Planner struct {
+type planner struct {
 	conn    *pgx.Conn
-	indexes plan.Indexes
+	indexes indexes
 }
 
 // NewPlanner connects to the database and applies settings to the session.
-func (d *Database) NewPlanner(ctx context.Context, settings map[string]string) (*Planner, error) {
+func (d *database) NewPlanner(ctx context.Context, settings map[string]string) (engine.Planner, error) {
 	uri, err := d.server.container.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
 		return nil, err
@@ -126,7 +136,7 @@ func (d *Database) NewPlanner(ctx context.Context, settings map[string]string) (
 	if err != nil {
 		return nil, err
 	}
-	p := &Planner{conn: conn}
+	p := &planner{conn: conn}
 	if err := p.prepare(ctx, settings); err != nil {
 		p.Close()
 		return nil, err
@@ -135,13 +145,13 @@ func (d *Database) NewPlanner(ctx context.Context, settings map[string]string) (
 }
 
 // Close closes the connection.
-func (p *Planner) Close() {
+func (p *planner) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = p.conn.Close(ctx)
 }
 
-func (p *Planner) prepare(ctx context.Context, settings map[string]string) error {
+func (p *planner) prepare(ctx context.Context, settings map[string]string) error {
 	var version int
 	if err := p.conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
 		return err
@@ -162,11 +172,11 @@ func (p *Planner) prepare(ctx context.Context, settings map[string]string) error
 	if err != nil {
 		return err
 	}
-	p.indexes = plan.Indexes{}
+	p.indexes = indexes{}
 	var name string
-	var index plan.Index
-	_, err = pgx.ForEachRow(rows, []any{&name, &index.BTree, &index.Partial, &index.LeadingColumn}, func() error {
-		p.indexes[name] = append(p.indexes[name], index)
+	var idx index
+	_, err = pgx.ForEachRow(rows, []any{&name, &idx.BTree, &idx.Partial, &idx.LeadingColumn}, func() error {
+		p.indexes[name] = append(p.indexes[name], idx)
 		return nil
 	})
 	if err != nil {
@@ -183,7 +193,7 @@ func (p *Planner) prepare(ctx context.Context, settings map[string]string) error
 
 // Scans plans query and returns how it reads each table. The query is never
 // executed, so this is safe for INSERT, UPDATE and DELETE as well.
-func (p *Planner) Scans(ctx context.Context, query string) ([]plan.Scan, error) {
+func (p *planner) Scans(ctx context.Context, query string) ([]plan.Scan, error) {
 	// GENERIC_PLAN accepts $1 without a value, but only in the simple protocol.
 	results, err := p.conn.PgConn().Exec(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+query).ReadAll()
 	if err != nil {
@@ -193,14 +203,14 @@ func (p *Planner) Scans(ctx context.Context, query string) ([]plan.Scan, error) 
 		return nil, errors.New("unexpected EXPLAIN output")
 	}
 	var explained []struct {
-		Plan plan.Node
+		Plan node
 	}
 	if err := json.Unmarshal(results[0].Rows[0][0], &explained); err != nil {
 		return nil, fmt.Errorf("EXPLAIN output: %w", err)
 	}
-	var scans []plan.Scan
+	var found []plan.Scan
 	for _, e := range explained {
-		scans = append(scans, plan.Scans(e.Plan, p.indexes)...)
+		found = append(found, scans(e.Plan, p.indexes)...)
 	}
-	return scans, nil
+	return found, nil
 }

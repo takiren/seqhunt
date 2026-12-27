@@ -1,6 +1,8 @@
-image: postgres:18-alpine
-settings:
-  enable_seqscan: "off"
+engines:
+  - name: postgresql
+    image: postgres:18-alpine
+    settings:
+      enable_seqscan: "off"
 summary:
   total: 5
   seq_scan: 2
@@ -9,13 +11,15 @@ summary:
   no_scan: 1
   error: 0
 queries:
-  - name: CreateUser
+  - engine: postgresql
+    name: CreateUser
     file: query.sql
     command: :one
     status: no_scan
     sql: INSERT INTO users (name) VALUES ($1) RETURNING id, name
     scans: []
-  - name: RenameUser
+  - engine: postgresql
+    name: RenameUser
     file: query.sql
     command: :exec
     status: index_scan
@@ -26,7 +30,8 @@ queries:
         indexes:
           - users_pkey
         condition: (id = $1)
-  - name: RenameUsersByName
+  - engine: postgresql
+    name: RenameUsersByName
     file: query.sql
     command: :execrows
     status: seq_scan
@@ -35,7 +40,8 @@ queries:
       - table: users
         type: seq_scan
         filter: (name = $2)
-  - name: DeleteUser
+  - engine: postgresql
+    name: DeleteUser
     file: query.sql
     command: :exec
     status: index_scan
@@ -46,7 +52,8 @@ queries:
         indexes:
           - users_pkey
         condition: (id = $1)
-  - name: DeleteUsersByName
+  - engine: postgresql
+    name: DeleteUsersByName
     file: query.sql
     command: :exec
     status: seq_scan

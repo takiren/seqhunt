@@ -70,8 +70,9 @@ func newExecuteCmd() *cobra.Command {
 	f.StringVarP(&opts.ConfigPath, "input", "i", "", "sqlc config file (default: sqlc.yaml, sqlc.yml or sqlc.json in the current directory)")
 	f.StringVarP(&format, "format", "f", "markdown", "report format: "+strings.Join(report.Formats(), ", "))
 	f.StringVarP(&output, "output", "o", "", "report file (default: stdout)")
-	f.StringVar(&opts.Image, "image", hunt.DefaultImage, "PostgreSQL image, version 16 or later")
-	f.StringArrayVar(&settings, "set", nil, "PostgreSQL setting used while planning, as name=value; repeatable")
+	f.StringVar(&opts.Engine, "engine", "", "analyze only packages of this engine: "+strings.Join(hunt.Engines(), ", "))
+	f.StringVar(&opts.Image, "image", "", "database image, which overrides the default of the engine")
+	f.StringArrayVar(&settings, "set", nil, "database setting used while planning, as name=value; repeatable")
 	f.StringVar(&migrationFormat, "migration-format", migration.Auto, "schema file format: "+strings.Join(migration.Names(), ", "))
 	f.StringVar(&opts.SQLCPath, "sqlc", "sqlc", "sqlc executable")
 	return c

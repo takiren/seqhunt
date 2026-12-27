@@ -1,5 +1,5 @@
-// Package endtoend runs the seqhunt command against real PostgreSQL containers.
-// It needs Docker and sqlc.
+// Package endtoend runs the seqhunt command against real databases.
+// The tests need sqlc, and all but the SQLite ones need Docker.
 package endtoend
 
 import (
@@ -30,19 +30,22 @@ func execute(t *testing.T, args ...string) []byte {
 	return stdout.Bytes()
 }
 
+const (
+	index = report.StatusIndexScan
+	full  = report.StatusFullIndexScan
+	seq   = report.StatusSeqScan
+	none  = report.StatusNoScan
+)
+
+type statusTest struct {
+	dir  string
+	args []string
+	want map[string]report.Status
+}
+
 // The expected verdicts are written by hand here, not taken from a golden file.
-func TestStatus(t *testing.T) {
-	const (
-		index = report.StatusIndexScan
-		full  = report.StatusFullIndexScan
-		seq   = report.StatusSeqScan
-		none  = report.StatusNoScan
-	)
-	tests := []struct {
-		dir  string
-		args []string
-		want map[string]report.Status
-	}{
+func TestPostgreSQLStatus(t *testing.T) {
+	testStatus(t, []statusTest{
 		{dir: "select_indexed_column", want: map[string]report.Status{"GetEmployeesByAge": index}},
 		{dir: "select_unindexed_column", want: map[string]report.Status{"GetEmployeesByAge": seq}},
 		{dir: "index_usage", want: map[string]report.Status{
@@ -79,7 +82,11 @@ func TestStatus(t *testing.T) {
 			},
 			want: map[string]report.Status{"GetEmployeesByAge": seq},
 		},
-	}
+	})
+}
+
+func testStatus(t *testing.T, tests []statusTest) {
+	t.Helper()
 	for _, tt := range tests {
 		name := tt.dir
 		if tt.args != nil {
@@ -104,8 +111,11 @@ func TestStatus(t *testing.T) {
 }
 
 // TestReport compares whole reports with golden files.
-// Run "go test ./internal/endtoend -update" to rewrite them.
-func TestReport(t *testing.T) {
+// Run "go test ./internal/endtoend -run Report -update" to rewrite them.
+func TestPostgreSQLReport(t *testing.T) { testReport(t, "mutations") }
+
+func testReport(t *testing.T, dir string) {
+	t.Helper()
 	for format, file := range map[string]string{
 		"json":     "report.json",
 		"yaml":     "report.yaml",
@@ -114,7 +124,7 @@ func TestReport(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			t.Parallel()
 			output := filepath.Join(t.TempDir(), file)
-			stdout := execute(t, "-i", "mutations/sqlc.yml", "-f", format, "-o", output)
+			stdout := execute(t, "-i", filepath.Join(dir, "sqlc.yml"), "-f", format, "-o", output)
 			if len(stdout) != 0 {
 				t.Errorf("wrote to stdout despite --output: %s", stdout)
 			}
@@ -122,7 +132,7 @@ func TestReport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			golden := filepath.Join("mutations", "expected", file)
+			golden := filepath.Join(dir, "expected", file)
 			if *update {
 				if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 					t.Fatal(err)

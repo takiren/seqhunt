@@ -1,0 +1,92 @@
+engines:
+  - name: sqlite
+    settings:
+      automatic_index: "off"
+      foreign_keys: "off"
+summary:
+  total: 8
+  seq_scan: 3
+  full_index_scan: 0
+  index_scan: 3
+  no_scan: 2
+  error: 0
+queries:
+  - engine: sqlite
+    name: CreateUser
+    file: query.sql
+    command: :one
+    status: no_scan
+    sql: INSERT INTO users (name) VALUES (?) RETURNING id, name
+    scans: []
+  - engine: sqlite
+    name: CountName
+    file: query.sql
+    command: :exec
+    status: no_scan
+    sql: |-
+      INSERT INTO names (name) VALUES (?)
+      ON CONFLICT (name) DO UPDATE SET uses = uses + 1
+    scans: []
+  - engine: sqlite
+    name: CopyNames
+    file: query.sql
+    command: :exec
+    status: index_scan
+    sql: INSERT INTO names (name) SELECT name FROM users WHERE id > ?
+    scans:
+      - table: users
+        type: index_scan
+        indexes:
+          - INTEGER PRIMARY KEY
+        condition: (rowid>?)
+  - engine: sqlite
+    name: RenameUser
+    file: query.sql
+    command: :exec
+    status: index_scan
+    sql: UPDATE users SET name = ? WHERE id = ?
+    scans:
+      - table: users
+        type: index_scan
+        indexes:
+          - INTEGER PRIMARY KEY
+        condition: (rowid=?)
+  - engine: sqlite
+    name: RenameUsersByName
+    file: query.sql
+    command: :execrows
+    status: seq_scan
+    sql: UPDATE users SET name = ?1 WHERE name = ?2
+    scans:
+      - table: users
+        type: seq_scan
+  - engine: sqlite
+    name: DeleteUser
+    file: query.sql
+    command: :exec
+    status: index_scan
+    sql: DELETE FROM users WHERE id = ?
+    scans:
+      - table: users
+        type: index_scan
+        indexes:
+          - INTEGER PRIMARY KEY
+        condition: (rowid=?)
+  - engine: sqlite
+    name: DeleteUsersByName
+    file: query.sql
+    command: :exec
+    status: seq_scan
+    sql: DELETE FROM users WHERE name = ?
+    scans:
+      - table: users
+        type: seq_scan
+  - engine: sqlite
+    name: DeleteUsers
+    file: query.sql
+    command: :exec
+    status: seq_scan
+    sql: DELETE FROM users
+    scans:
+      - table: users
+        type: seq_scan
