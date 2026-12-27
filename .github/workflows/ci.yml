@@ -25,9 +25,32 @@ jobs:
         with:
           version: v2.16.0
 
-  test:
+  unit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go list ./... | grep -v /internal/endtoend$ | xargs go test
+
+  # One job per engine, so that their containers do not compete for one runner.
+  endtoend:
+    name: endtoend (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Skip instead of run, so that a test without a prefix is not left out.
+          - engine: postgresql
+            filter: -skip=^Test(MySQL|SQLite)
+          - engine: mysql
+            filter: -run=^TestMySQL
+          - engine: sqlite
+            filter: -run=^TestSQLite
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -36,5 +59,7 @@ jobs:
       - uses: sqlc-dev/setup-sqlc@v5
         with:
           sqlc-version: "1.31.1"
-      # The end-to-end tests start PostgreSQL in the runner's Docker.
-      - run: go test ./...
+      # The PostgreSQL and MySQL tests start containers in the runner's Docker.
+      - run: go test ./internal/endtoend "$FILTER"
+        env:
+          FILTER: ${{ matrix.filter }}
