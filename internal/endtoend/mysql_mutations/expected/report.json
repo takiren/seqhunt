@@ -1,0 +1,301 @@
+{
+  "engines": [
+    {
+      "name": "mysql",
+      "image": "mysql:9.7",
+      "settings": {}
+    }
+  ],
+  "summary": {
+    "total": 16,
+    "seq_scan": 7,
+    "full_index_scan": 1,
+    "index_scan": 5,
+    "no_scan": 3,
+    "error": 0
+  },
+  "queries": [
+    {
+      "engine": "mysql",
+      "name": "CreateUser",
+      "file": "query.sql",
+      "command": ":execlastid",
+      "status": "no_scan",
+      "sql": "INSERT INTO users (email, name) VALUES (?, ?)",
+      "scans": []
+    },
+    {
+      "engine": "mysql",
+      "name": "UpsertUser",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "no_scan",
+      "sql": "INSERT INTO users (email, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = ?",
+      "scans": []
+    },
+    {
+      "engine": "mysql",
+      "name": "ReplaceUser",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "no_scan",
+      "sql": "REPLACE INTO users (id, email, name) VALUES (?, ?, ?)",
+      "scans": []
+    },
+    {
+      "engine": "mysql",
+      "name": "CopyOrders",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "seq_scan",
+      "sql": "INSERT INTO orders (user_id, note) SELECT o.user_id, o.note FROM orders o WHERE o.note = ?",
+      "scans": [
+        {
+          "table": "orders",
+          "type": "seq_scan",
+          "filter": "(o.note = '1')"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "CopyOrder",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "index_scan",
+      "sql": "INSERT INTO orders (user_id, note) SELECT o.user_id, o.note FROM orders o WHERE o.id = ?",
+      "scans": [
+        {
+          "table": "orders",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = const"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "RenameUser",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "index_scan",
+      "sql": "UPDATE users SET name = ? WHERE id = ?",
+      "scans": [
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "filter": "(users.id = 1)"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "RenameUsersByName",
+      "file": "query.sql",
+      "command": ":execrows",
+      "status": "seq_scan",
+      "sql": "UPDATE users SET name = ? WHERE name = ?",
+      "scans": [
+        {
+          "table": "users",
+          "type": "seq_scan",
+          "filter": "(users.name = '1')"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "RenameFirstUsers",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "full_index_scan",
+      "sql": "UPDATE users SET name = ? ORDER BY id LIMIT ?",
+      "scans": [
+        {
+          "table": "users",
+          "type": "full_index_scan",
+          "indexes": [
+            "PRIMARY"
+          ]
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "RenameUserOfNote",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "seq_scan",
+      "sql": "UPDATE users SET name = ? WHERE id = (SELECT o.user_id FROM orders o WHERE o.note = ? LIMIT 1)",
+      "scans": [
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "filter": "(users.id = 1)"
+        },
+        {
+          "table": "orders",
+          "type": "seq_scan",
+          "filter": "(o.note = '1')"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "NameUsersByNote",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "index_scan",
+      "sql": "UPDATE users u JOIN orders o ON o.user_id = u.id SET u.name = o.note WHERE o.id = ?",
+      "scans": [
+        {
+          "table": "orders",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = const"
+        },
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = o.user_id"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "DeleteUser",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "index_scan",
+      "sql": "DELETE FROM users WHERE id = ?",
+      "scans": [
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "filter": "(users.id = 1)"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "DeleteUsersByName",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "seq_scan",
+      "sql": "DELETE FROM users WHERE name = ?",
+      "scans": [
+        {
+          "table": "users",
+          "type": "seq_scan",
+          "filter": "(users.name = '1')"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "DeleteAllUsers",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "seq_scan",
+      "sql": "DELETE FROM users",
+      "scans": [
+        {
+          "table": "users",
+          "type": "seq_scan"
+        },
+        {
+          "table": "users",
+          "type": "seq_scan"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "DeleteUsersWithNote",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "seq_scan",
+      "sql": "DELETE u FROM users u JOIN orders o ON o.user_id = u.id WHERE o.note = ?",
+      "scans": [
+        {
+          "table": "orders",
+          "type": "seq_scan",
+          "filter": "(o.note = '1')"
+        },
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = o.user_id"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "DeleteUsersOfOrders",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "seq_scan",
+      "sql": "DELETE FROM users WHERE id IN (SELECT o.user_id FROM orders o WHERE o.note = ?)",
+      "scans": [
+        {
+          "table": "orders",
+          "type": "seq_scan",
+          "filter": "(o.note = '1')"
+        },
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = <subquery2>.user_id"
+        }
+      ]
+    },
+    {
+      "engine": "mysql",
+      "name": "DeleteUserOfOrder",
+      "file": "query.sql",
+      "command": ":exec",
+      "status": "index_scan",
+      "sql": "DELETE FROM users WHERE id IN (SELECT o.user_id FROM orders o WHERE o.id = ?)",
+      "scans": [
+        {
+          "table": "orders",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = const"
+        },
+        {
+          "table": "users",
+          "type": "index_scan",
+          "indexes": [
+            "PRIMARY"
+          ],
+          "condition": "id = o.user_id"
+        }
+      ]
+    }
+  ]
+}
