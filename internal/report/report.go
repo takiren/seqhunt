@@ -12,16 +12,22 @@ const (
 	StatusIndexScan     = Status(plan.IndexScan)
 	// StatusNoScan means that the query reads no table, like a plain INSERT.
 	StatusNoScan Status = "no_scan"
-	// StatusError means that PostgreSQL could not plan the query.
+	// StatusError means that the database could not plan the query.
 	StatusError Status = "error"
 )
 
 // Report is the result of a run.
 type Report struct {
-	Image    string            `json:"image" yaml:"image"`
+	Engines []Engine `json:"engines" yaml:"engines"`
+	Summary Summary  `json:"summary" yaml:"summary"`
+	Queries []Query  `json:"queries" yaml:"queries"`
+}
+
+// Engine tells what planned the queries.
+type Engine struct {
+	Name     string            `json:"name" yaml:"name"`
+	Image    string            `json:"image,omitempty" yaml:"image,omitempty"`
 	Settings map[string]string `json:"settings" yaml:"settings"`
-	Summary  Summary           `json:"summary" yaml:"summary"`
-	Queries  []Query           `json:"queries" yaml:"queries"`
 }
 
 // Summary counts queries by status.
@@ -36,6 +42,7 @@ type Summary struct {
 
 // Query is the result for one query.
 type Query struct {
+	Engine  string      `json:"engine" yaml:"engine"`
 	Name    string      `json:"name" yaml:"name"`
 	File    string      `json:"file" yaml:"file"`
 	Command string      `json:"command" yaml:"command"`

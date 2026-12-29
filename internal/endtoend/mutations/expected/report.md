@@ -1,7 +1,8 @@
 # seqhunt report
 
-- Image: `postgres:18-alpine`
-- Setting: `enable_seqscan=off`
+- Engine: postgresql
+  - Image: `postgres:18-alpine`
+  - Setting: `enable_seqscan=off`
 
 ## Summary
 
@@ -16,13 +17,13 @@
 
 ## Queries
 
-| Query | File | Status |
-| --- | --- | --- |
-| CreateUser | query.sql | no_scan |
-| RenameUser | query.sql | index_scan |
-| RenameUsersByName | query.sql | seq_scan |
-| DeleteUser | query.sql | index_scan |
-| DeleteUsersByName | query.sql | seq_scan |
+| Query | Engine | File | Status |
+| --- | --- | --- | --- |
+| CreateUser | postgresql | query.sql | no_scan |
+| RenameUser | postgresql | query.sql | index_scan |
+| RenameUsersByName | postgresql | query.sql | seq_scan |
+| DeleteUser | postgresql | query.sql | index_scan |
+| DeleteUsersByName | postgresql | query.sql | seq_scan |
 
 ### CreateUser
 

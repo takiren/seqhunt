@@ -25,7 +25,17 @@ jobs:
         with:
           version: v2.16.0
 
-  test:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go list ./... | grep -v /internal/endtoend$ | xargs go test
+
+  endtoend:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -37,4 +47,4 @@ jobs:
         with:
           sqlc-version: "1.31.1"
       # The end-to-end tests start PostgreSQL in the runner's Docker.
-      - run: go test ./...
+      - run: go test ./internal/endtoend
