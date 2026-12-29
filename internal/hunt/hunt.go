@@ -16,10 +16,11 @@ import (
 	"github.com/takiren/seqhunt/internal/postgres"
 	"github.com/takiren/seqhunt/internal/report"
 	"github.com/takiren/seqhunt/internal/sqlc"
+	"github.com/takiren/seqhunt/internal/sqlite"
 )
 
 // To support a new engine, add it here.
-var engines = []engine.Engine{postgres.Engine{}, mysql.Engine{}}
+var engines = []engine.Engine{postgres.Engine{}, mysql.Engine{}, sqlite.Engine{}}
 
 // Engines lists the engines by their names in sqlc configs.
 func Engines() []string {
