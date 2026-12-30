@@ -27,19 +27,24 @@ BEGIN
 	FOR k IN SELECT * FROM (VALUES
 		('roles', 2), ('teams', 300), ('users', 1000), ('profiles', 1000), ('memberships', 1000),
 		('events', 1000), ('bookings', 1000), ('settings', 5), ('logs', 0),
-		('accounts', 1000), ('slugs', 1000), ('cats', 2), ('animals', 12)) AS v(tab, want)
+		('accounts', 1000), ('slugs', 1000), ('cats', 2), ('animals', 12), ('posts', 1000), ('cars', 1000), ('vehicles', 2000)) AS v(tab, want)
 	LOOP
 		EXECUTE format('SELECT count(*) FROM %I', k.tab) INTO n;
 		ASSERT n = k.want, format('%s has %s rows', k.tab, n);
 	END LOOP;
 
-	ASSERT (SELECT count(DISTINCT mood) = 2 AND count(DISTINCT role) = 2 FROM users), 'values';
+	ASSERT (SELECT count(DISTINCT status) = 3 AND count(DISTINCT mood) = 2 AND count(DISTINCT role) = 2 FROM users), 'values';
 	ASSERT (SELECT count(*) BETWEEN 50 AND 150 FROM users WHERE age IS NULL), 'nulls';
+	ASSERT (SELECT count(*) > 0 FROM active_users), 'materialized view';
 	ASSERT (SELECT count(*) = 1 AND (SELECT count(*) > 300 FROM prices WHERE NOT is_current) FROM prices WHERE is_current), 'prices';
 	ASSERT (SELECT count(*) = 2 FROM pg_index WHERE indisunique AND indpred IS NOT NULL), 'partial indexes';
 	ASSERT (SELECT count(*) BETWEEN 50 AND 150 FROM accounts WHERE deleted_at IS NULL), 'open accounts';
 	ASSERT (SELECT bool_and(email_length = length(email)) FROM users), 'generated column';
 	ASSERT (SELECT reltuples = 1000 AND relallvisible = relpages FROM pg_class WHERE relname = 'users'), 'statistics';
+	-- What the rows satisfy is back, and only that.
+	ASSERT (SELECT count(*) = 2 FROM pg_constraint WHERE conrelid = 'users'::regclass AND contype = 'c'), 'checks';
+	ASSERT (SELECT count(*) = 2 FROM pg_constraint WHERE conname = 'wheels_exist'), 'inherited check';
+	ASSERT (SELECT count(*) = 0 FROM pg_constraint WHERE conname = 'events_in_order'), 'violated check';
 END $$;`
 
 func TestPostgreSQLSeedRows(t *testing.T) {
@@ -78,13 +83,13 @@ func TestPostgreSQLSeedRows(t *testing.T) {
 			}
 			warnings := strings.Join(result.Warnings, "\n")
 			t.Log(warnings)
-			for _, want := range []string{"events.shape is always NULL", "logs stays empty", "partial index prices_current_idx"} {
+			for _, want := range []string{"events.shape is always NULL", "logs stays empty", "events_in_order", "domain public.shout", "broken_view", "domain public.tag may not", "partial index prices_current_idx"} {
 				if !strings.Contains(warnings, want) {
 					t.Errorf("no warning has %q", want)
 				}
 			}
-			if len(result.Warnings) != 3 {
-				t.Errorf("got %d warnings, want 3", len(result.Warnings))
+			if len(result.Warnings) != 7 {
+				t.Errorf("got %d warnings, want 7", len(result.Warnings))
 			}
 		})
 	}
