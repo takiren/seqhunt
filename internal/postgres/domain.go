@@ -18,6 +18,7 @@ type dataType struct {
 	kind     string // typtype: b(ase), d(omain), e(num), r(ange) and others
 	base     int64  // of a domain
 	modifier int    // of a domain
+	notNull  bool   // of a domain
 	category string // A for arrays
 	element  int64  // of an array
 	subtype  int64  // of a range

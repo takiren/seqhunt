@@ -123,16 +123,7 @@ type planner struct {
 
 // NewPlanner connects to the database and applies settings to the session.
 func (d *database) NewPlanner(ctx context.Context, settings map[string]string) (engine.Planner, error) {
-	uri, err := d.server.container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		return nil, err
-	}
-	config, err := pgx.ParseConfig(uri)
-	if err != nil {
-		return nil, err
-	}
-	config.Database = d.name
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := d.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,11 +135,26 @@ func (d *database) NewPlanner(ctx context.Context, settings map[string]string) (
 	return p, nil
 }
 
+func (d *database) connect(ctx context.Context) (*pgx.Conn, error) {
+	uri, err := d.server.container.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		return nil, err
+	}
+	config, err := pgx.ParseConfig(uri)
+	if err != nil {
+		return nil, err
+	}
+	config.Database = d.name
+	return pgx.ConnectConfig(ctx, config)
+}
+
 // Close closes the connection.
-func (p *planner) Close() {
+func (p *planner) Close() { closeConn(p.conn) }
+
+func closeConn(conn *pgx.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = p.conn.Close(ctx)
+	_ = conn.Close(ctx)
 }
 
 func (p *planner) prepare(ctx context.Context, settings map[string]string) error {
