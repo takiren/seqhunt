@@ -49,6 +49,8 @@ type ForeignKey struct {
 	Columns       []int
 	Parent        *Table
 	ParentColumns []int
+
+	usable []int
 }
 
 // Table is a table to make rows for. Prepare has to be called before the rows
@@ -69,6 +71,7 @@ type Table struct {
 
 type columnPlan struct {
 	foreignKeys []*ForeignKey // in order of preference
+	null        bool          // in every row, because there is nothing to point to
 }
 
 const (
@@ -108,8 +111,11 @@ func (t *Table) plan() {
 	byLength := slices.Clone(t.ForeignKeys)
 	slices.SortStableFunc(byLength, func(a, b *ForeignKey) int { return cmp.Compare(len(b.Columns), len(a.Columns)) })
 	for _, fk := range byLength {
-		if fk.Parent.Len() == 0 {
-			continue // nothing to point to
+		if len(fk.parents()) == 0 && fk.Parent.Existing != nil || fk.Parent.Len() == 0 {
+			for _, c := range fk.Columns {
+				t.columns[c].null = t.Columns[c].Nullable
+			}
+			continue
 		}
 		for _, c := range fk.Columns {
 			t.columns[c].foreignKeys = append(t.columns[c].foreignKeys, fk)
@@ -138,6 +144,9 @@ func (t *Table) value(column, row, depth int) (string, bool) {
 		return "", false
 	}
 	c, p := t.Columns[column], t.columns[column]
+	if p.null {
+		return "", false
+	}
 	if depth < maxDepth {
 		for _, fk := range p.foreignKeys {
 			parent, ok := t.parentRow(fk, row)
@@ -180,7 +189,23 @@ func (t *Table) parentRow(fk *ForeignKey, row int) (int, bool) {
 		}
 		return int(random % uint64(row)), true
 	}
+	if parents := fk.parents(); parents != nil {
+		return parents[random%uint64(len(parents))], true
+	}
 	return int(random % uint64(fk.Parent.Len())), true
+}
+
+// parents returns the existing rows that fk can point to, which are those
+// without NULL. It returns nil if the parent has no existing rows.
+func (fk *ForeignKey) parents() []int {
+	if fk.usable == nil {
+		for row, values := range fk.Parent.Existing {
+			if !slices.ContainsFunc(fk.ParentColumns, func(c int) bool { return values[c] == nil }) {
+				fk.usable = append(fk.usable, row)
+			}
+		}
+	}
+	return fk.usable
 }
 
 func (t *Table) canBeNull(fk *ForeignKey) bool {

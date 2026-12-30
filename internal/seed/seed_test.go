@@ -96,3 +96,25 @@ func TestExistingParent(t *testing.T) {
 	Prepare([]*Table{users, roles})
 	check(t, users, roles)
 }
+
+func TestNothingToPointTo(t *testing.T) {
+	code := "a"
+	empty := idTable("empty", 0)
+	codes := &Table{Name: "codes", Columns: []Column{{Name: "code", Nullable: true}}, Existing: [][]*string{{nil}, {&code}}}
+	child := &Table{Name: "child", Rows: 100, Columns: []Column{
+		{Name: "empty_id", Nullable: true, Domain: domain(1 << 31)}, {Name: "code", Domain: domain(1 << 31)},
+	}}
+	child.ForeignKeys = []*ForeignKey{
+		{Columns: []int{0}, Parent: empty, ParentColumns: []int{0}},
+		{Columns: []int{1}, Parent: codes, ParentColumns: []int{0}},
+	}
+	Prepare([]*Table{child, empty, codes})
+	for row := range child.Len() {
+		if _, ok := child.Value(0, row); ok {
+			t.Fatalf("row %d points into an empty table", row)
+		}
+		if v, _ := child.Value(1, row); v != "a" {
+			t.Fatalf("row %d has the code %q", row, v)
+		}
+	}
+}
