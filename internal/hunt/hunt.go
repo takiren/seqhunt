@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/takiren/seqhunt/internal/engine"
@@ -15,6 +16,7 @@ import (
 	"github.com/takiren/seqhunt/internal/mysql"
 	"github.com/takiren/seqhunt/internal/postgres"
 	"github.com/takiren/seqhunt/internal/report"
+	"github.com/takiren/seqhunt/internal/seed"
 	"github.com/takiren/seqhunt/internal/sqlc"
 	"github.com/takiren/seqhunt/internal/sqlite"
 )
@@ -47,6 +49,7 @@ type Options struct {
 	Engine     string            // analyze only this engine, or all if empty
 	Image      string            // overrides the default image of the engine
 	Settings   map[string]string // overrides the default settings of the engine
+	Seed       seed.Options      // leaves the tables empty if Rows is 0
 	Migrations migration.Format
 	Warnings   io.Writer
 }
@@ -72,12 +75,18 @@ func Run(ctx context.Context, opts Options) (*report.Report, error) {
 		opts:    opts,
 		report:  &report.Report{Engines: []report.Engine{}, Queries: []report.Query{}},
 		servers: map[string]running{},
+		seeded:  map[string]bool{},
 	}
 	defer r.close()
 	for i, t := range targets {
 		// Packages have separate schemas, so each gets its own database.
 		if err := r.analyze(ctx, fmt.Sprintf("seqhunt_%d", i), t); err != nil {
 			return nil, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(opts.Seed.Tables)) {
+		if !r.seeded[name] {
+			return nil, fmt.Errorf("--seed-table: there is no table %q", name)
 		}
 	}
 	return r.report, nil
@@ -122,6 +131,13 @@ func load(ctx context.Context, opts Options) ([]target, error) {
 
 // checkOverrides rejects flags that do not make sense for the engines in use.
 func checkOverrides(targets []target, opts Options) error {
+	if opts.Seed.Rows > 0 {
+		for _, t := range targets {
+			if _, ok := t.engine.(engine.SeedableEngine); !ok {
+				return fmt.Errorf("--seed-rows does not support %s yet: pick another engine with --engine", t.engine.Name())
+			}
+		}
+	}
 	if opts.Image == "" && len(opts.Settings) == 0 {
 		return nil
 	}
@@ -147,6 +163,7 @@ type runner struct {
 	opts    Options
 	report  *report.Report
 	servers map[string]running // by engine name
+	seeded  map[string]bool    // the names in Options.Seed.Tables that exist
 }
 
 // server starts the server of an engine when a package first needs it.
@@ -156,7 +173,11 @@ func (r *runner) server(ctx context.Context, e engine.Engine) (running, error) {
 	}
 	image := cmp.Or(r.opts.Image, e.DefaultImage())
 	settings := map[string]string{}
-	maps.Copy(settings, e.DefaultSettings())
+	if s, ok := e.(engine.SeedableEngine); ok && r.opts.Seed.Rows > 0 {
+		maps.Copy(settings, s.SeededSettings())
+	} else {
+		maps.Copy(settings, e.DefaultSettings())
+	}
 	maps.Copy(settings, r.opts.Settings)
 
 	started, err := e.Start(ctx, image)
@@ -165,7 +186,10 @@ func (r *runner) server(ctx context.Context, e engine.Engine) (running, error) {
 	}
 	s := running{Server: started, settings: settings}
 	r.servers[e.Name()] = s
-	r.report.Engines = append(r.report.Engines, report.Engine{Name: e.Name(), Image: image, Settings: settings})
+	r.report.Engines = append(r.report.Engines, report.Engine{
+		Name: e.Name(), Image: image, Settings: settings,
+		SeedRows: r.opts.Seed.Rows, SeedTables: r.opts.Seed.Tables,
+	})
 	return s, nil
 }
 
@@ -176,6 +200,21 @@ func (r *runner) close() {
 			_, _ = fmt.Fprintf(r.opts.Warnings, "warning: could not clean up %s: %v\n", name, err)
 		}
 	}
+}
+
+func (r *runner) seed(ctx context.Context, db engine.Database) error {
+	seeder, ok := db.(engine.Seeder)
+	if !ok {
+		return errors.New("the engine cannot seed") // checkOverrides prevents this
+	}
+	result, err := seeder.Seed(ctx, r.opts.Seed)
+	for _, name := range result.Tables {
+		r.seeded[name] = true
+	}
+	for _, w := range result.Warnings {
+		_, _ = fmt.Fprintf(r.opts.Warnings, "warning: seed: %s\n", w)
+	}
+	return err
 }
 
 func (r *runner) analyze(ctx context.Context, database string, t target) error {
@@ -189,6 +228,11 @@ func (r *runner) analyze(ctx context.Context, database string, t target) error {
 	}
 	if err := migration.Run(ctx, db, t.scripts); err != nil {
 		return err
+	}
+	if r.opts.Seed.Rows > 0 {
+		if err := r.seed(ctx, db); err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
 	}
 	planner, err := db.NewPlanner(ctx, server.settings)
 	if err != nil {
