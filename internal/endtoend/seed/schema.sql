@@ -1,5 +1,6 @@
 CREATE TYPE mood AS ENUM ('happy', 'sad');
-CREATE DOMAIN percentage AS numeric(5, 2);
+CREATE DOMAIN percentage AS numeric(5, 2) CHECK (VALUE >= 0 AND VALUE <= 100);
+CREATE DOMAIN shout AS text CHECK (VALUE = upper(VALUE) AND VALUE LIKE '%!');
 
 -- A migration that fills a table, which has to keep its rows.
 CREATE TABLE roles (code TEXT PRIMARY KEY, label TEXT);
@@ -17,8 +18,8 @@ CREATE TABLE users (
     role TEXT NOT NULL REFERENCES roles (code),
     email VARCHAR(100) NOT NULL,
     email_length INT GENERATED ALWAYS AS (length(email)) STORED,
-    status VARCHAR(20) NOT NULL,
-    age SMALLINT,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('active', 'banned', 'done')),
+    age SMALLINT CHECK (age BETWEEN 18 AND 120),
     mood mood NOT NULL,
     discount percentage NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -48,10 +49,17 @@ CREATE TABLE memberships (
 -- What seqhunt cannot satisfy, but must survive.
 CREATE TABLE events (
     id BIGINT PRIMARY KEY,
+    slogan shout NOT NULL,
     starts_at TIMESTAMPTZ NOT NULL,
     ends_at TIMESTAMPTZ NOT NULL,
-    shape POLYGON
+    shape POLYGON,
+    CONSTRAINT events_in_order CHECK (starts_at < ends_at)
 );
+CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+CREATE TRIGGER refuse BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION refuse();
+CREATE TRIGGER always_refuse BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION refuse();
+ALTER TABLE events ENABLE ALWAYS TRIGGER always_refuse;
+
 CREATE TABLE bookings (
     room INT4RANGE NOT NULL,
     during TSTZRANGE NOT NULL,
@@ -63,3 +71,6 @@ CREATE TABLE logs_1999 PARTITION OF logs FOR VALUES FROM ('1999-01-01') TO ('200
 
 -- Too small for an index to be worth it.
 CREATE TABLE settings (id INT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE MATERIALIZED VIEW active_users AS SELECT id FROM users WHERE status = 'active';
+CREATE MATERIALIZED VIEW broken_view AS SELECT 1 / (id - id) AS boom FROM settings;

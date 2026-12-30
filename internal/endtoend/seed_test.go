@@ -32,10 +32,14 @@ BEGIN
 		ASSERT n = k.want, format('%s has %s rows', k.tab, n);
 	END LOOP;
 
-	ASSERT (SELECT count(DISTINCT mood) = 2 AND count(DISTINCT role) = 2 FROM users), 'values';
+	ASSERT (SELECT count(DISTINCT status) = 3 AND count(DISTINCT mood) = 2 AND count(DISTINCT role) = 2 FROM users), 'values';
 	ASSERT (SELECT count(*) BETWEEN 50 AND 150 FROM users WHERE age IS NULL), 'nulls';
+	ASSERT (SELECT count(*) > 0 FROM active_users), 'materialized view';
 	ASSERT (SELECT bool_and(email_length = length(email)) FROM users), 'generated column';
 	ASSERT (SELECT reltuples = 1000 AND relallvisible = relpages FROM pg_class WHERE relname = 'users'), 'statistics';
+	-- What the rows satisfy is back, and only that.
+	ASSERT (SELECT count(*) = 2 FROM pg_constraint WHERE conrelid = 'users'::regclass AND contype = 'c'), 'checks';
+	ASSERT (SELECT count(*) = 0 FROM pg_constraint WHERE conname = 'events_in_order'), 'violated check';
 END $$;`
 
 func TestPostgreSQLSeedRows(t *testing.T) {
@@ -74,13 +78,13 @@ func TestPostgreSQLSeedRows(t *testing.T) {
 			}
 			warnings := strings.Join(result.Warnings, "\n")
 			t.Log(warnings)
-			for _, want := range []string{"events.shape is always NULL", "logs stays empty"} {
+			for _, want := range []string{"events.shape is always NULL", "logs stays empty", "events_in_order", "domain public.shout", "broken_view"} {
 				if !strings.Contains(warnings, want) {
 					t.Errorf("no warning has %q", want)
 				}
 			}
-			if len(result.Warnings) != 2 {
-				t.Errorf("got %d warnings, want 2", len(result.Warnings))
+			if len(result.Warnings) != 5 {
+				t.Errorf("got %d warnings, want 5", len(result.Warnings))
 			}
 		})
 	}

@@ -25,7 +25,9 @@ func (Engine) SeededSettings() map[string]string { return nil }
 
 // Seed implements engine.Seeder.
 //
-// A table that cannot be filled only causes a warning.
+// Rows that violate a trigger or a CHECK are still good enough for planning.
+// So triggers do not run, and CHECK constraints are away during the load. Those
+// that cannot be added back have values that the user should know about.
 func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, error) {
 	var result seed.Result
 	conn, err := d.connect(ctx)
@@ -36,6 +38,9 @@ func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, er
 
 	// This also turns off foreign keys, so tables can refer to each other.
 	if _, err := conn.Exec(ctx, "SET session_replication_role = replica"); err != nil {
+		return result, err
+	}
+	if err := disableStubbornTriggers(ctx, conn); err != nil {
 		return result, err
 	}
 	c, err := loadCatalog(ctx, conn)
@@ -53,6 +58,11 @@ func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, er
 	}
 	result.Warnings = append(result.Warnings, seed.Prepare(tables)...)
 
+	for _, k := range c.checks {
+		if _, err := conn.Exec(ctx, "ALTER "+k.owner+" DROP CONSTRAINT "+quote(k.name)); err != nil {
+			return result, fmt.Errorf("drop check %s: %w", k.name, err)
+		}
+	}
 	for _, t := range c.tables {
 		if t.Existing != nil {
 			continue
@@ -64,9 +74,65 @@ func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, er
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s stays empty, so do not trust plans that read it: %v", t.Name, err))
 		}
 	}
+	for _, k := range c.checks {
+		if _, err := conn.Exec(ctx, "ALTER "+k.owner+" ADD CONSTRAINT "+quote(k.name)+" "+k.definition); err != nil {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"the values made for %s do not satisfy %s, so do not trust plans that filter by them: %s",
+				strings.NewReplacer("TABLE ", "table ", "DOMAIN ", "domain ").Replace(k.owner), k.name, k.definition))
+		}
+	}
+	err = finish(ctx, conn, &result)
+	return result, err
+}
+
+// finish brings everything that is derived from the rows up to date.
+func finish(ctx context.Context, conn *pgx.Conn, result *seed.Result) error {
+	views, err := collect[string](ctx, conn, `
+		SELECT format('%I.%I', n.nspname, c.relname)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind = 'm' ORDER BY c.oid`)
+	if err != nil {
+		return err
+	}
+	for _, v := range views {
+		if _, err := conn.Exec(ctx, "REFRESH MATERIALIZED VIEW "+v); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			result.Warnings = append(result.Warnings, fmt.Sprintf("could not refresh materialized view %s: %v", v, err))
+		}
+	}
 	// VACUUM tells the planner that index-only scans need not visit the table.
 	_, err = conn.Exec(ctx, "VACUUM (ANALYZE)")
-	return result, err
+	return err
+}
+
+// disableStubbornTriggers disables triggers that ignore
+// session_replication_role.
+func disableStubbornTriggers(ctx context.Context, conn *pgx.Conn) error {
+	statements, err := collect[string](ctx, conn, `
+		SELECT format('ALTER TABLE %s DISABLE TRIGGER %I', tgrelid::regclass, tgname)
+		FROM pg_trigger WHERE NOT tgisinternal AND tgenabled IN ('A', 'R') AND tgparentid = 0`)
+	if err != nil {
+		return err
+	}
+	for _, s := range statements {
+		if _, err := conn.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func collect[T any](ctx context.Context, conn *pgx.Conn, query string) ([]T, error) {
+	rows, err := conn.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[T])
 }
 
 // chooseRows sets how many rows each table gets. Tables that a migration has
@@ -115,6 +181,17 @@ func (c *catalog) chooseRows(ctx context.Context, conn *pgx.Conn, opts seed.Opti
 
 // chooseValues sets the domain of each column.
 func (c *catalog) chooseValues(result *seed.Result) {
+	hints := map[int64]map[string]hint{} // by table or domain
+	for _, k := range c.checks {
+		id := k.tableID + k.typeID // one of them is 0
+		if hints[id] == nil {
+			hints[id] = map[string]hint{}
+		}
+		if condition, ok := strings.CutPrefix(k.definition, "CHECK "); ok {
+			condition = strings.TrimSuffix(strings.TrimSuffix(condition, " NOT VALID"), " NO INHERIT")
+			readCheck(condition, hints[id])
+		}
+	}
 	for _, t := range c.tables {
 		if t.Existing != nil {
 			continue
@@ -123,7 +200,11 @@ func (c *catalog) chooseValues(result *seed.Result) {
 			if col.generated {
 				continue
 			}
-			t.Columns[i].Domain = c.domain(col.typeID, col.modifier, hint{})
+			h, ok := hints[t.id][col.name]
+			for id := col.typeID; !ok && c.types[id].kind == "d"; id = c.types[id].base {
+				h, ok = hints[id]["VALUE"]
+			}
+			t.Columns[i].Domain = c.domain(col.typeID, col.modifier, h)
 			if t.Columns[i].Domain == nil && !t.hasForeignKey(i) {
 				filled := "NULL"
 				if col.hasDefault {

@@ -13,6 +13,7 @@ import (
 type catalog struct {
 	types  map[int64]dataType
 	tables []*table
+	checks []check
 	today  time.Time
 }
 
@@ -32,6 +33,15 @@ type column struct {
 	modifier   int
 	hasDefault bool
 	generated  bool
+}
+
+// check is a CHECK constraint of a table or a domain.
+type check struct {
+	tableID    int64
+	typeID     int64
+	owner      string // "TABLE x" or "DOMAIN x"
+	name       string
+	definition string
 }
 
 // userObject leaves out what belongs to the system or to an extension.
@@ -159,7 +169,26 @@ func loadCatalog(ctx context.Context, conn *pgx.Conn) (*catalog, error) {
 		return nil, err
 	}
 
-	return c, nil
+	rows, err = conn.Query(ctx, `
+		SELECT k.conrelid::int8, k.contypid::int8, k.conname::text, pg_get_constraintdef(k.oid),
+		       CASE WHEN k.conrelid <> 0 THEN format('TABLE %I.%I', n.nspname, o.relname)
+		            ELSE format('DOMAIN %I.%I', n.nspname, o.typname) END
+		FROM pg_constraint k
+		JOIN (SELECT oid, relname, NULL::name AS typname, relnamespace AS namespace FROM pg_class
+		      UNION ALL SELECT oid, NULL, typname, typnamespace FROM pg_type) o
+		  ON o.oid = CASE WHEN k.conrelid <> 0 THEN k.conrelid ELSE k.contypid END
+		JOIN pg_namespace n ON n.oid = o.namespace
+		WHERE k.contype = 'c' AND k.conislocal AND `+userObject+`
+		ORDER BY k.oid`)
+	if err != nil {
+		return nil, err
+	}
+	var k check
+	_, err = pgx.ForEachRow(rows, []any{&k.tableID, &k.typeID, &k.name, &k.definition, &k.owner}, func() error {
+		c.checks = append(c.checks, k)
+		return nil
+	})
+	return c, err
 }
 
 func (t *table) positions(numbers []int16) []int {
