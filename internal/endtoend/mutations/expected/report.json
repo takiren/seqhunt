@@ -1,8 +1,13 @@
 {
-  "image": "postgres:18-alpine",
-  "settings": {
-    "enable_seqscan": "off"
-  },
+  "engines": [
+    {
+      "name": "postgresql",
+      "image": "postgres:18-alpine",
+      "settings": {
+        "enable_seqscan": "off"
+      }
+    }
+  ],
   "summary": {
     "total": 5,
     "seq_scan": 2,
@@ -13,6 +18,7 @@
   },
   "queries": [
     {
+      "engine": "postgresql",
       "name": "CreateUser",
       "file": "query.sql",
       "command": ":one",
@@ -21,6 +27,7 @@
       "scans": []
     },
     {
+      "engine": "postgresql",
       "name": "RenameUser",
       "file": "query.sql",
       "command": ":exec",
@@ -38,6 +45,7 @@
       ]
     },
     {
+      "engine": "postgresql",
       "name": "RenameUsersByName",
       "file": "query.sql",
       "command": ":execrows",
@@ -52,6 +60,7 @@
       ]
     },
     {
+      "engine": "postgresql",
       "name": "DeleteUser",
       "file": "query.sql",
       "command": ":exec",
@@ -69,6 +78,7 @@
       ]
     },
     {
+      "engine": "postgresql",
       "name": "DeleteUsersByName",
       "file": "query.sql",
       "command": ":exec",
