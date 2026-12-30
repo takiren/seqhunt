@@ -67,7 +67,7 @@ func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, er
 		if t.Existing != nil {
 			continue
 		}
-		if err := t.fill(ctx, conn); err != nil {
+		if err := t.fill(ctx, conn, &result); err != nil {
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
@@ -148,7 +148,7 @@ func (c *catalog) chooseRows(ctx context.Context, conn *pgx.Conn, opts seed.Opti
 			}
 		}
 		if wanted {
-			if _, err := conn.Exec(ctx, "DELETE FROM "+t.sql); err != nil {
+			if _, err := conn.Exec(ctx, "DELETE FROM "+t.only); err != nil {
 				return err
 			}
 			continue
@@ -161,7 +161,7 @@ func (c *catalog) chooseRows(ctx context.Context, conn *pgx.Conn, opts seed.Opti
 			names[i] = quote(col.name)
 		}
 		// The simple protocol returns the same text that COPY reads.
-		results, err := conn.PgConn().Exec(ctx, "SELECT "+strings.Join(names, ", ")+" FROM "+t.sql).ReadAll()
+		results, err := conn.PgConn().Exec(ctx, "SELECT "+strings.Join(names, ", ")+" FROM "+t.only).ReadAll()
 		if err != nil {
 			return err
 		}
@@ -222,7 +222,46 @@ func (t *table) hasForeignKey(column int) bool {
 }
 
 // fill loads the rows of a table.
-func (t *table) fill(ctx context.Context, conn *pgx.Conn) error {
+//
+// Which rows a partial index has is only known once they are loaded. So partial
+// unique indexes are away during the load, and then their duplicates go.
+func (t *table) fill(ctx context.Context, conn *pgx.Conn, result *seed.Result) error {
+	for _, index := range t.partial {
+		if _, err := conn.Exec(ctx, "DROP INDEX "+index.name); err != nil {
+			return err
+		}
+	}
+	failure := t.load(ctx, conn)
+	for _, index := range t.partial {
+		tag, err := conn.Exec(ctx, index.deleteDuplicates(t.sql))
+		if err == nil {
+			_, err = conn.Exec(ctx, index.definition)
+		}
+		if err != nil {
+			return errors.Join(failure, fmt.Errorf("create %s again: %w", index.name, err))
+		}
+		if n := tag.RowsAffected(); n > 0 {
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"%s has %d rows less, because they repeat a key of the partial index %s", t.Name, n, index.name))
+		}
+	}
+	return failure
+}
+
+func (index partialIndex) deleteDuplicates(table string) string {
+	condition := "(" + index.predicate + ")"
+	if !index.nullsEqual {
+		for _, k := range index.keys {
+			condition += " AND (" + k + ") IS NOT NULL"
+		}
+	}
+	return `DELETE FROM ` + table + ` t USING (
+			SELECT tableoid AS tab, ctid AS pos, row_number() OVER (PARTITION BY ` + strings.Join(index.keys, ", ") + `) AS n
+			FROM ` + table + ` WHERE ` + condition + `
+		) d WHERE t.tableoid = d.tab AND t.ctid = d.pos AND d.n > 1`
+}
+
+func (t *table) load(ctx context.Context, conn *pgx.Conn) error {
 	var columns []int
 	var names []string
 	for i, c := range t.columns {
@@ -231,8 +270,11 @@ func (t *table) fill(ctx context.Context, conn *pgx.Conn) error {
 			names = append(names, quote(c.name))
 		}
 	}
-	if len(columns) == 0 || t.Len() == 0 {
+	if t.Len() == 0 {
 		return nil
+	}
+	if len(columns) == 0 {
+		return errors.New("seqhunt cannot make values for any of its columns")
 	}
 
 	r, w := io.Pipe()
