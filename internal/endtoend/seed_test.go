@@ -26,7 +26,8 @@ BEGIN
 
 	FOR k IN SELECT * FROM (VALUES
 		('roles', 2), ('teams', 300), ('users', 1000), ('profiles', 1000), ('memberships', 1000),
-		('events', 1000), ('bookings', 1000), ('settings', 5), ('logs', 0)) AS v(tab, want)
+		('events', 1000), ('bookings', 1000), ('settings', 5), ('logs', 0),
+		('accounts', 1000), ('slugs', 1000), ('cats', 2), ('animals', 12)) AS v(tab, want)
 	LOOP
 		EXECUTE format('SELECT count(*) FROM %I', k.tab) INTO n;
 		ASSERT n = k.want, format('%s has %s rows', k.tab, n);
@@ -34,6 +35,9 @@ BEGIN
 
 	ASSERT (SELECT count(DISTINCT mood) = 2 AND count(DISTINCT role) = 2 FROM users), 'values';
 	ASSERT (SELECT count(*) BETWEEN 50 AND 150 FROM users WHERE age IS NULL), 'nulls';
+	ASSERT (SELECT count(*) = 1 AND (SELECT count(*) > 300 FROM prices WHERE NOT is_current) FROM prices WHERE is_current), 'prices';
+	ASSERT (SELECT count(*) = 2 FROM pg_index WHERE indisunique AND indpred IS NOT NULL), 'partial indexes';
+	ASSERT (SELECT count(*) BETWEEN 50 AND 150 FROM accounts WHERE deleted_at IS NULL), 'open accounts';
 	ASSERT (SELECT bool_and(email_length = length(email)) FROM users), 'generated column';
 	ASSERT (SELECT reltuples = 1000 AND relallvisible = relpages FROM pg_class WHERE relname = 'users'), 'statistics';
 END $$;`
@@ -60,7 +64,7 @@ func TestPostgreSQLSeedRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, err := db.(engine.Seeder).Seed(ctx, seed.Options{
-				Rows: 1000, Tables: map[string]int{"teams": 300, "public.settings": 5, "typo": 1},
+				Rows: 1000, Tables: map[string]int{"teams": 300, "public.settings": 5, "animals": 10, "typo": 1},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -69,18 +73,18 @@ func TestPostgreSQLSeedRows(t *testing.T) {
 				t.Error(err)
 			}
 
-			if want := []string{"public.settings", "teams"}; !slices.Equal(result.Tables, want) {
+			if want := []string{"animals", "public.settings", "teams"}; !slices.Equal(result.Tables, want) {
 				t.Errorf("found the tables %q, want %q", result.Tables, want)
 			}
 			warnings := strings.Join(result.Warnings, "\n")
 			t.Log(warnings)
-			for _, want := range []string{"events.shape is always NULL", "logs stays empty"} {
+			for _, want := range []string{"events.shape is always NULL", "logs stays empty", "partial index prices_current_idx"} {
 				if !strings.Contains(warnings, want) {
 					t.Errorf("no warning has %q", want)
 				}
 			}
-			if len(result.Warnings) != 2 {
-				t.Errorf("got %d warnings, want 2", len(result.Warnings))
+			if len(result.Warnings) != 3 {
+				t.Errorf("got %d warnings, want 3", len(result.Warnings))
 			}
 		})
 	}
