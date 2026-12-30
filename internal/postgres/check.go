@@ -15,7 +15,8 @@ const (
 
 var (
 	comparison = regexp.MustCompile(columnPattern + ` (>=|<=|>|<) ` + numberPattern)
-	membership = regexp.MustCompile(columnPattern + ` = (?:ANY \(\(*ARRAY\[(.*)\]|('(?:[^']|'')*')(?:::[\w ]+)?\)*$)`)
+	equality   = regexp.MustCompile(columnPattern + ` = ` + numberPattern)
+	membership = regexp.MustCompile(columnPattern + ` = (?:ANY \(\(*ARRAY\[(.*)\]\)*(?:::[\w ]+\[\])?\)*$|('(?:[^']|'')*')(?:::[\w ]+)?\)*$)`)
 	element    = regexp.MustCompile(`(?:^|, )\(*(?:'((?:[^']|'')*)'|(-?\d+(?:\.\d+)?))\)*(?:::[^,']+)?`)
 )
 
@@ -31,10 +32,16 @@ func readCheck(condition string, hints map[string]hint) {
 			h := hints[unquote(m[1])]
 			b := &bound{value: value, strict: len(m[2]) == 1}
 			if m[2][0] == '>' {
-				h.low = b
-			} else {
+				if h.low == nil || b.value > h.low.value || b.value == h.low.value && b.strict {
+					h.low = b
+				}
+			} else if h.high == nil || b.value < h.high.value || b.value == h.high.value && b.strict {
 				h.high = b
 			}
+			hints[unquote(m[1])] = h
+		} else if m := equality.FindStringSubmatch(c); m != nil {
+			h := hints[unquote(m[1])]
+			h.values = []string{m[2]}
 			hints[unquote(m[1])] = h
 		} else if m := membership.FindStringSubmatch(c); m != nil {
 			list := m[2]

@@ -41,6 +41,8 @@ const (
 	secondsPerYear = 365 * 24 * 60 * 60
 	// farApart is the size of domains that have no natural end.
 	farApart = 1 << 31
+	// minValues is how many numbers a narrow range should have at least.
+	minValues = 1000
 )
 
 // domain returns values for a type, or nil if it does not know the type.
@@ -67,6 +69,9 @@ func (c *catalog) domain(id int64, modifier int, h hint) *seed.Domain {
 		return listOf(t.labels)
 	case "r":
 		return rangeOf(c.domain(t.subtype, -1, hint{}))
+	case "b":
+	default: // a composite type can have the name of a built-in one
+		return nil
 	}
 
 	switch t.name {
@@ -77,12 +82,14 @@ func (c *catalog) domain(id int64, modifier int, h hint) *seed.Domain {
 	case "int8":
 		return numbers(h, 0, 1<<53) // what a float64 can count to
 	case "float4":
-		return numbers(h, 2, 1e4)
-	case "float8", "money":
+		return anyScale(h, 1e4, 1<<24)
+	case "money":
 		return numbers(h, 2, 1e13)
+	case "float8":
+		return anyScale(h, 1e13, 1<<53)
 	case "numeric":
 		if modifier < 4 {
-			return numbers(h, 2, 1e13)
+			return anyScale(h, 1e13, 1<<53)
 		}
 		precision := (modifier - 4) >> 16 & 0xffff
 		scale := (modifier-4)&0x7ff ^ 1024 - 1024 // a signed number of 11 bits
@@ -193,6 +200,20 @@ func words(length int) *seed.Domain {
 		s := strconv.FormatUint(n, 36)
 		return strings.Repeat("0", max(min(length, 6)-len(s), 0)) + s
 	}}
+}
+
+// anyScale is for types with no fixed number of decimal places. It uses two
+// unless the numbers h allows are too close together or too large. All numbers
+// up to whole are exact without decimal places.
+func anyScale(h hint, limit, whole float64) *seed.Domain {
+	if h.low != nil && h.low.value >= limit/2 {
+		return numbers(h, 0, whole)
+	}
+	scale := 2
+	for h.low != nil && h.high != nil && scale < 10 && (h.high.value-h.low.value)*math.Pow10(scale) < minValues {
+		scale++
+	}
+	return numbers(h, scale, limit)
 }
 
 // numbers returns multiples of 10^-scale up to limit that satisfy h.

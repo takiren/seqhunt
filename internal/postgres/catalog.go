@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,8 +24,10 @@ type table struct {
 	schema  string
 	name    string
 	sql     string        // the quoted name
+	only    string        // the same without the tables that inherit from it
 	numbers map[int16]int // from attnum to the position in Columns
 	columns []column
+	partial []partialIndex
 }
 
 type column struct {
@@ -33,6 +36,16 @@ type column struct {
 	modifier   int
 	hasDefault bool
 	generated  bool
+	sources    []int16 // the columns that a generated column is made from
+}
+
+// partialIndex is a unique index with a WHERE clause.
+type partialIndex struct {
+	name       string // quoted
+	definition string
+	keys       []string
+	predicate  string
+	nullsEqual bool
 }
 
 // check is a CHECK constraint of a table or a domain.
@@ -74,7 +87,7 @@ func loadCatalog(ctx context.Context, conn *pgx.Conn) (*catalog, error) {
 
 	// A partitioned table routes the rows to its partitions.
 	rows, err = conn.Query(ctx, `
-		SELECT o.oid::int8, n.nspname::text, o.relname::text
+		SELECT o.oid::int8, n.nspname::text, o.relname::text, o.relkind = 'p'
 		FROM pg_class o JOIN pg_namespace n ON n.oid = o.relnamespace
 		WHERE o.relkind IN ('r', 'p') AND NOT o.relispartition AND `+userObject+`
 		ORDER BY n.nspname, o.relname`)
@@ -83,8 +96,13 @@ func loadCatalog(ctx context.Context, conn *pgx.Conn) (*catalog, error) {
 	}
 	byID := map[int64]*table{}
 	var schema, name string
-	_, err = pgx.ForEachRow(rows, []any{&id, &schema, &name}, func() error {
+	var partitioned bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &schema, &name, &partitioned}, func() error {
 		t := &table{id: id, schema: schema, name: name, sql: quote(schema) + "." + quote(name), numbers: map[int16]int{}}
+		t.only = "ONLY " + t.sql
+		if partitioned {
+			t.only = t.sql // it has no rows of its own
+		}
 		t.Name = name
 		if schema != "public" {
 			t.Name = schema + "." + name
@@ -98,7 +116,9 @@ func loadCatalog(ctx context.Context, conn *pgx.Conn) (*catalog, error) {
 	}
 
 	rows, err = conn.Query(ctx, `
-		SELECT attrelid::int8, attnum, attname::text, atttypid::int8, atttypmod, attnotnull, atthasdef, attgenerated <> ''
+		SELECT attrelid::int8, attnum, attname::text, atttypid::int8, atttypmod, attnotnull, atthasdef, attgenerated <> '',
+		       ARRAY(SELECT DISTINCT m[1]::int2 FROM pg_attrdef d, regexp_matches(d.adbin::text, ':varattno (\d+)', 'g') m
+		             WHERE attgenerated <> '' AND d.adrelid = attrelid AND d.adnum = attnum)
 		FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped ORDER BY attrelid, attnum`)
 	if err != nil {
 		return nil, err
@@ -107,42 +127,56 @@ func loadCatalog(ctx context.Context, conn *pgx.Conn) (*catalog, error) {
 	var notNull bool
 	var col column
 	_, err = pgx.ForEachRow(rows, []any{
-		&id, &number, &col.name, &col.typeID, &col.modifier, &notNull, &col.hasDefault, &col.generated,
+		&id, &number, &col.name, &col.typeID, &col.modifier, &notNull, &col.hasDefault, &col.generated, &col.sources,
 	}, func() error {
 		if t := byID[id]; t != nil {
 			t.numbers[number] = len(t.columns)
 			t.columns = append(t.columns, col)
-			t.Columns = append(t.Columns, seed.Column{Name: col.name, Nullable: !notNull && !c.types[col.typeID].notNull})
+			t.Columns = append(t.Columns, seed.Column{Name: col.name, Nullable: !notNull && !c.notNull(col.typeID)})
 		}
+		col.sources = nil // or the next row would share the array
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// An index on an expression does not list the columns in it, but depends on
-	// them. EXCLUDE constraints are kept by never repeating their columns.
+	// An index on an expression lists the columns in it only in its expression
+	// tree. EXCLUDE constraints are kept by never repeating their columns.
 	rows, err = conn.Query(ctx, `
 		SELECT i.indrelid::int8, ARRAY(
 			SELECT k FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS u(k, position)
 			WHERE k > 0 AND position <= i.indnkeyatts
 			UNION
-			SELECT d.refobjsubid::int2 FROM pg_depend d
-			WHERE i.indexprs IS NOT NULL AND d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
-			  AND d.refclassid = 'pg_class'::regclass AND d.refobjid = i.indrelid AND d.refobjsubid > 0
-			ORDER BY 1)
+			SELECT m[1]::int2 FROM regexp_matches(i.indexprs::text, ':varattno (\d+)', 'g') m
+			ORDER BY 1),
+			i.indpred IS NOT NULL, i.indisexclusion, i.indnullsnotdistinct,
+			i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid), coalesce(pg_get_expr(i.indpred, i.indrelid), ''),
+			ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) k)
 		FROM pg_index i WHERE i.indisunique OR i.indisexclusion
 		ORDER BY i.indisprimary DESC, i.indexrelid`)
 	if err != nil {
 		return nil, err
 	}
 	var from []int16
-	_, err = pgx.ForEachRow(rows, []any{&id, &from}, func() error {
+	var partial, exclusion bool
+	var index partialIndex
+	_, err = pgx.ForEachRow(rows, []any{
+		&id, &from, &partial, &exclusion, &index.nullsEqual, &index.name, &index.definition, &index.predicate, &index.keys,
+	}, func() error {
 		if t := byID[id]; t != nil {
-			if key := t.positions(from); len(key) > 0 {
+			key := t.positions(t.withoutGenerated(from))
+			switch {
+			case partial:
+				t.SoftKeys = append(t.SoftKeys, key)
+				if !exclusion {
+					t.partial = append(t.partial, index)
+				}
+			case len(key) > 0:
 				t.Keys = append(t.Keys, key)
 			}
 		}
+		index.keys = nil
 		return nil
 	})
 	if err != nil {
@@ -189,6 +223,27 @@ func loadCatalog(ctx context.Context, conn *pgx.Conn) (*catalog, error) {
 		return nil
 	})
 	return c, err
+}
+
+// notNull reports whether a type is a domain without NULL.
+func (c *catalog) notNull(id int64) bool {
+	t := c.types[id]
+	return t.kind == "d" && (t.notNull || c.notNull(t.base))
+}
+
+// withoutGenerated replaces generated columns with those they are made from.
+// If these never repeat, the generated ones hardly do either.
+func (t *table) withoutGenerated(numbers []int16) []int16 {
+	var all []int16
+	for _, n := range numbers {
+		if p, ok := t.numbers[n]; ok && t.columns[p].generated {
+			all = append(all, t.columns[p].sources...)
+		} else {
+			all = append(all, n)
+		}
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
 }
 
 func (t *table) positions(numbers []int16) []int {

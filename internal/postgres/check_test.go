@@ -24,6 +24,10 @@ func TestReadCheck(t *testing.T) {
 		`(((a + b) > 3))`:                     {},
 		`((NOT (a > 3)))`:                     {},
 		`((created_at > '2020-01-01'::date))`: {},
+		`(((a >= 100) AND (a >= 0) AND (a < 500) AND (a <= 500)))`: {"a": {low: at(100), high: beyond(500)}},
+		`((id = 1))`:                              {"id": {values: []string{"1"}}},
+		`((price = (3)::numeric))`:                {"price": {values: []string{"3"}}},
+		`(((q = ANY (ARRAY[1, 2])) IS NOT TRUE))`: {},
 	} {
 		got := map[string]hint{}
 		readCheck(condition, got)

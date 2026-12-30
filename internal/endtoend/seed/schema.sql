@@ -55,6 +55,13 @@ CREATE TABLE events (
     shape POLYGON,
     CONSTRAINT events_in_order CHECK (starts_at < ends_at)
 );
+CREATE DOMAIN tag AS text CHECK (length(VALUE) < 100);
+CREATE TABLE posts (id BIGINT PRIMARY KEY, tags tag[] NOT NULL, score REAL NOT NULL CHECK (score > 0 AND score < 0.01));
+-- The child had its constraint first.
+CREATE TABLE cars (id BIGINT, wheels INT, CONSTRAINT wheels_exist CHECK (wheels > 0));
+CREATE TABLE vehicles (id BIGINT, wheels INT, CONSTRAINT wheels_exist CHECK (wheels > 0));
+ALTER TABLE cars INHERIT vehicles;
+
 CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
 CREATE TRIGGER refuse BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION refuse();
 CREATE TRIGGER always_refuse BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION refuse();
@@ -65,6 +72,30 @@ CREATE TABLE bookings (
     during TSTZRANGE NOT NULL,
     EXCLUDE USING gist (during WITH &&)
 );
+
+-- Only current prices and open accounts have to be unique.
+CREATE TABLE prices (
+    id BIGINT PRIMARY KEY,
+    is_current BOOLEAN NOT NULL
+);
+CREATE UNIQUE INDEX prices_current_idx ON prices (is_current) WHERE is_current;
+CREATE TABLE accounts (
+    id BIGINT PRIMARY KEY,
+    email TEXT NOT NULL,
+    balance BIGINT NOT NULL,
+    deleted_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX accounts_email_idx ON accounts (lower(email)) INCLUDE (balance) WHERE deleted_at IS NULL;
+
+CREATE TABLE slugs (
+    title TEXT NOT NULL,
+    slug TEXT GENERATED ALWAYS AS (lower(title)) STORED UNIQUE
+);
+
+-- The rows of a child table look like rows of its parent.
+CREATE TABLE animals (name TEXT NOT NULL);
+CREATE TABLE cats () INHERITS (animals);
+INSERT INTO cats VALUES ('Tama'), ('Mike');
 
 CREATE TABLE logs (at DATE NOT NULL, note TEXT) PARTITION BY RANGE (at);
 CREATE TABLE logs_1999 PARTITION OF logs FOR VALUES FROM ('1999-01-01') TO ('2000-01-01');
