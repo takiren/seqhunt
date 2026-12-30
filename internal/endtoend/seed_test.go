@@ -30,6 +30,11 @@ func TestPostgreSQLSeedStatus(t *testing.T) {
 				"GetSetting":         seq,
 				// One of three statuses is still selective enough for a bitmap.
 				"ListUsersByStatus": index,
+				// Few members per team, so the users are looked up one by one.
+				"ListTeamMembers":    index,
+				"ListOpenAccounts":   index,
+				"ListClosedAccounts": seq,
+				"UpsertAccount":      none,
 			},
 		},
 		// Without rows, every index looks good.
@@ -41,6 +46,10 @@ func TestPostgreSQLSeedStatus(t *testing.T) {
 			"ListUsersOfTheYear": index,
 			"GetSetting":         index,
 			"ListUsersByStatus":  index,
+			"ListTeamMembers":    index,
+			"ListOpenAccounts":   index,
+			"ListClosedAccounts": seq,
+			"UpsertAccount":      none,
 		}},
 	})
 }
