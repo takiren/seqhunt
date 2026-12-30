@@ -27,6 +27,21 @@ func TestNumbers(t *testing.T) {
 	}
 }
 
+func TestAnyScale(t *testing.T) {
+	for _, tt := range []struct {
+		h     hint
+		first string
+	}{
+		{hint{}, "0.01"},
+		{hint{low: &bound{0, true}, high: &bound{0.01, true}}, "0.00001"},
+		{hint{low: &bound{100000, false}}, "100000"},
+	} {
+		if got := anyScale(tt.h, 1e4, 1<<24).Format(0); got != tt.first {
+			t.Errorf("%+v: starts at %s, want %s", tt.h, got, tt.first)
+		}
+	}
+}
+
 func TestWordsFitAndDiffer(t *testing.T) {
 	for _, length := range []int{1, 2, 5, 10, 16, 1000} {
 		d := words(length)
@@ -44,15 +59,16 @@ func TestWordsFitAndDiffer(t *testing.T) {
 // COPY has to accept these, which the end-to-end tests check for more types.
 func TestDomainFormats(t *testing.T) {
 	c := &catalog{today: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), types: map[int64]dataType{
-		1: {name: "int4", kind: "b"},
-		2: {name: "timestamptz", kind: "b"},
-		3: {name: "mood", kind: "e", labels: []string{"happy"}},
-		4: {name: "_mood", kind: "b", category: "A", element: 3},
-		5: {name: "int4range", kind: "r", subtype: 1},
-		6: {name: "price", kind: "d", base: 7, modifier: 5<<16 + 2 + 4},
-		7: {name: "numeric", kind: "b"},
-		8: {name: "uuid", kind: "b"},
-		9: {name: "polygon", kind: "b"},
+		1:  {name: "int4", kind: "b"},
+		2:  {name: "timestamptz", kind: "b"},
+		3:  {name: "mood", kind: "e", labels: []string{"happy"}},
+		4:  {name: "_mood", kind: "b", category: "A", element: 3},
+		5:  {name: "int4range", kind: "r", subtype: 1},
+		6:  {name: "price", kind: "d", base: 7, modifier: 5<<16 + 2 + 4},
+		7:  {name: "numeric", kind: "b"},
+		8:  {name: "uuid", kind: "b"},
+		9:  {name: "polygon", kind: "b"},
+		10: {name: "money", kind: "c"},
 	}}
 	for id, want := range map[int64]string{
 		1: `^1$`, 2: `^2025-03-01 00:00:00\+00$`, 3: `^happy$`, 4: `^{"happy"}$`, 5: `^\["1","2"\)$`, 6: `^0\.01$`,
@@ -65,7 +81,7 @@ func TestDomainFormats(t *testing.T) {
 	if d := c.domain(6, -1, hint{}); d.Format(d.Size-1) != "999.99" {
 		t.Errorf("the largest price is %s", d.Format(d.Size-1))
 	}
-	if c.domain(9, -1, hint{}) != nil {
+	if c.domain(9, -1, hint{}) != nil || c.domain(10, -1, hint{}) != nil {
 		t.Error("got values for an unknown type")
 	}
 }
