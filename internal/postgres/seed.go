@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/takiren/seqhunt/internal/engine"
 	"github.com/takiren/seqhunt/internal/seed"
@@ -58,11 +59,7 @@ func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, er
 	}
 	result.Warnings = append(result.Warnings, seed.Prepare(tables)...)
 
-	for _, k := range c.checks {
-		if _, err := conn.Exec(ctx, "ALTER "+k.owner+" DROP CONSTRAINT "+quote(k.name)); err != nil {
-			return result, fmt.Errorf("drop check %s: %w", k.name, err)
-		}
-	}
+	dropped := dropChecks(ctx, conn, c.checks)
 	for _, t := range c.tables {
 		if t.Existing != nil {
 			continue
@@ -74,18 +71,47 @@ func (d *database) Seed(ctx context.Context, opts seed.Options) (seed.Result, er
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s stays empty, so do not trust plans that read it: %v", t.Name, err))
 		}
 	}
-	for _, k := range c.checks {
+	// Backwards, since a child table cannot get a CHECK that its parent passed on.
+	for _, k := range slices.Backward(dropped) {
 		if _, err := conn.Exec(ctx, "ALTER "+k.owner+" ADD CONSTRAINT "+quote(k.name)+" "+k.definition); err != nil {
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
-			result.Warnings = append(result.Warnings, fmt.Sprintf(
-				"the values made for %s do not satisfy %s, so do not trust plans that filter by them: %s",
-				strings.NewReplacer("TABLE ", "table ", "DOMAIN ", "domain ").Replace(k.owner), k.name, k.definition))
+			owner := strings.NewReplacer("TABLE ", "table ", "DOMAIN ", "domain ").Replace(k.owner)
+			warning := fmt.Sprintf("the values made for %s may not satisfy %s, which could not be checked: %v", owner, k.name, err)
+			var failure *pgconn.PgError
+			if errors.As(err, &failure) && failure.Code == checkViolation {
+				warning = fmt.Sprintf(
+					"the values made for %s do not satisfy %s, so do not trust plans that filter by them: %s", owner, k.name, k.definition)
+			}
+			result.Warnings = append(result.Warnings, warning)
 		}
 	}
 	err = finish(ctx, conn, &result)
 	return result, err
+}
+
+const checkViolation = "23514"
+
+// dropChecks returns the constraints that it dropped, in that order. A table
+// can only lose a CHECK after its parent, so it tries again until nothing
+// changes. A CHECK that stays can at worst keep its table empty.
+func dropChecks(ctx context.Context, conn *pgx.Conn, checks []check) []check {
+	var dropped []check
+	for {
+		var stay []check
+		for _, k := range checks {
+			if _, err := conn.Exec(ctx, "ALTER "+k.owner+" DROP CONSTRAINT "+quote(k.name)); err != nil {
+				stay = append(stay, k)
+			} else {
+				dropped = append(dropped, k)
+			}
+		}
+		if len(stay) == 0 || len(stay) == len(checks) {
+			return dropped
+		}
+		checks = stay
+	}
 }
 
 // finish brings everything that is derived from the rows up to date.
@@ -206,12 +232,15 @@ func (c *catalog) chooseValues(result *seed.Result) {
 			}
 			t.Columns[i].Domain = c.domain(col.typeID, col.modifier, h)
 			if t.Columns[i].Domain == nil && !t.hasForeignKey(i) {
-				filled := "NULL"
+				filled, within := "NULL", ""
+				if h.low != nil || h.high != nil {
+					within = " within its CHECK constraints"
+				}
 				if col.hasDefault {
 					filled = "its default"
 				}
 				result.Warnings = append(result.Warnings, fmt.Sprintf(
-					"%s.%s is always %s, because seqhunt cannot make values of type %s", t.Name, col.name, filled, c.types[col.typeID].name))
+					"%s.%s is always %s, because seqhunt cannot make values of type %s%s", t.Name, col.name, filled, c.types[col.typeID].name, within))
 			}
 		}
 	}

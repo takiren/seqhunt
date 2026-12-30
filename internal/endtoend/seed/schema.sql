@@ -55,6 +55,13 @@ CREATE TABLE events (
     shape POLYGON,
     CONSTRAINT events_in_order CHECK (starts_at < ends_at)
 );
+CREATE DOMAIN tag AS text CHECK (length(VALUE) < 100);
+CREATE TABLE posts (id BIGINT PRIMARY KEY, tags tag[] NOT NULL, score REAL NOT NULL CHECK (score > 0 AND score < 0.01));
+-- The child had its constraint first.
+CREATE TABLE cars (id BIGINT, wheels INT, CONSTRAINT wheels_exist CHECK (wheels > 0));
+CREATE TABLE vehicles (id BIGINT, wheels INT, CONSTRAINT wheels_exist CHECK (wheels > 0));
+ALTER TABLE cars INHERIT vehicles;
+
 CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
 CREATE TRIGGER refuse BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION refuse();
 CREATE TRIGGER always_refuse BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION refuse();
