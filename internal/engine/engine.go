@@ -6,6 +6,7 @@ import (
 
 	"github.com/takiren/seqhunt/internal/migration"
 	"github.com/takiren/seqhunt/internal/plan"
+	"github.com/takiren/seqhunt/internal/seed"
 )
 
 // Engine is a kind of database, such as PostgreSQL.
@@ -20,6 +21,19 @@ type Engine interface {
 	DefaultSettings() map[string]string
 	// Start runs a throwaway server. The caller must Close it.
 	Start(ctx context.Context, image string) (Server, error)
+}
+
+// SeedableEngine is an Engine whose databases are Seeders.
+type SeedableEngine interface {
+	Engine
+	// SeededSettings replace DefaultSettings when the tables are full.
+	SeededSettings() map[string]string
+}
+
+// Seeder is a Database that can fill its tables with made-up rows.
+type Seeder interface {
+	// Seed is called after every migration is applied.
+	Seed(ctx context.Context, opts seed.Options) (seed.Result, error)
 }
 
 // Server holds the databases of one run.
