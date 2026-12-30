@@ -1,5 +1,5 @@
 // Package endtoend runs the seqhunt command against real databases.
-// It needs Docker and sqlc.
+// The tests need sqlc, and all but the SQLite ones need Docker.
 package endtoend
 
 import (

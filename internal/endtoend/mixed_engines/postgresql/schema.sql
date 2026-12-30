@@ -1,0 +1,4 @@
+CREATE TABLE employees (
+    id BIGINT PRIMARY KEY,
+    age BIGINT NOT NULL
+);

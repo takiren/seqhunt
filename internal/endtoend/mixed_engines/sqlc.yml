@@ -1,0 +1,8 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    queries: "postgresql/query.sql"
+    schema: "postgresql/schema.sql"
+  - engine: "sqlite"
+    queries: "sqlite/query.sql"
+    schema: "sqlite/schema.sql"

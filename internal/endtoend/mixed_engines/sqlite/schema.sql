@@ -1,0 +1,4 @@
+CREATE TABLE employees (
+    id INTEGER PRIMARY KEY,
+    age INTEGER NOT NULL
+);
