@@ -28,6 +28,10 @@ type Engine struct {
 	Name     string            `json:"name" yaml:"name"`
 	Image    string            `json:"image,omitempty" yaml:"image,omitempty"`
 	Settings map[string]string `json:"settings" yaml:"settings"`
+	// SeedRows is how many rows each table got by default, or 0 if the tables
+	// were empty. SeedTables holds the exceptions.
+	SeedRows   int            `json:"seed_rows,omitempty" yaml:"seed_rows,omitempty"`
+	SeedTables map[string]int `json:"seed_tables,omitempty" yaml:"seed_tables,omitempty"`
 }
 
 // Summary counts queries by status.

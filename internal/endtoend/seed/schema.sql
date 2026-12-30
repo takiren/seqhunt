@@ -45,6 +45,7 @@ CREATE TABLE memberships (
     team_id BIGINT NOT NULL REFERENCES teams (id),
     PRIMARY KEY (user_id, team_id)
 );
+CREATE INDEX memberships_team_idx ON memberships (team_id);
 
 -- What seqhunt cannot satisfy, but must survive.
 CREATE TABLE events (

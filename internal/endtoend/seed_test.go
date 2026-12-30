@@ -1,16 +1,58 @@
 package endtoend
 
 import (
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/takiren/seqhunt/cmd"
 	"github.com/takiren/seqhunt/internal/engine"
 	"github.com/takiren/seqhunt/internal/migration"
 	"github.com/takiren/seqhunt/internal/postgres"
+	"github.com/takiren/seqhunt/internal/report"
 	"github.com/takiren/seqhunt/internal/seed"
 )
+
+func TestPostgreSQLSeedStatus(t *testing.T) {
+	testStatus(t, []statusTest{
+		{
+			dir:  "seed",
+			args: []string{"--seed-rows", "20000", "--seed-table", "settings=5"},
+			want: map[string]report.Status{
+				"GetUser":         index,
+				"ListTeamUsers":   index,
+				"ListRecentUsers": index,
+				"ListUsersByMood": seq,
+				// These have an index, but it is not worth using.
+				"ListUsersOfTheYear": seq,
+				"GetSetting":         seq,
+				// One of three statuses is still selective enough for a bitmap.
+				"ListUsersByStatus": index,
+				// Few members per team, so the users are looked up one by one.
+				"ListTeamMembers":    index,
+				"ListOpenAccounts":   index,
+				"ListClosedAccounts": seq,
+				"UpsertAccount":      none,
+			},
+		},
+		// Without rows, every index looks good.
+		{dir: "seed", want: map[string]report.Status{
+			"GetUser":            index,
+			"ListTeamUsers":      index,
+			"ListRecentUsers":    index,
+			"ListUsersByMood":    seq,
+			"ListUsersOfTheYear": index,
+			"GetSetting":         index,
+			"ListUsersByStatus":  index,
+			"ListTeamMembers":    index,
+			"ListOpenAccounts":   index,
+			"ListClosedAccounts": seq,
+			"UpsertAccount":      none,
+		}},
+	})
+}
 
 // verify raises an exception if the rows are not as they should be.
 const verify = `
@@ -90,6 +132,30 @@ func TestPostgreSQLSeedRows(t *testing.T) {
 			}
 			if len(result.Warnings) != 7 {
 				t.Errorf("got %d warnings, want 7", len(result.Warnings))
+			}
+		})
+	}
+}
+
+func TestPostgreSQLSeedRejectsFlags(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--seed-rows", "0"}, "at least 1"},
+		{[]string{"--seed-table", "a=1"}, "needs --seed-rows"},
+		{[]string{"--seed-rows", "10", "--seed-table", "a"}, "want name=rows"},
+		{[]string{"--seed-rows", "10"}, "does not support sqlite"},
+		{[]string{"--seed-rows", "10", "--engine", "postgresql", "--seed-table", "typo=1"}, `no table "typo"`},
+	} {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			t.Parallel()
+			root := cmd.NewRootCmd()
+			root.SetArgs(append([]string{"execute", "-i", "mixed_engines/sqlc.yml"}, tt.args...))
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			if err := root.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got error %v, want one with %q", err, tt.want)
 			}
 		})
 	}

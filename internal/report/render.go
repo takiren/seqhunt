@@ -69,6 +69,12 @@ func renderMarkdown(w io.Writer, r *Report) error {
 		for _, name := range slices.Sorted(maps.Keys(e.Settings)) {
 			fmt.Fprintf(&b, "  - Setting: `%s=%s`\n", name, e.Settings[name])
 		}
+		if e.SeedRows > 0 {
+			fmt.Fprintf(&b, "  - Seed: %d rows per table\n", e.SeedRows)
+		}
+		for _, name := range slices.Sorted(maps.Keys(e.SeedTables)) {
+			fmt.Fprintf(&b, "  - Seed: `%s=%d`\n", name, e.SeedTables[name])
+		}
 	}
 
 	b.WriteString("\n## Summary\n\n| Status | Queries |\n| --- | ---: |\n")
